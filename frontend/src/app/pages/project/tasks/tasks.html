@@ -1,0 +1,232 @@
+<div class="card">
+  <!-- Row 1: search + actions -->
+  <div class="toolbar">
+    <div class="search-wrap">
+      <app-icon name="search" [size]="15" />
+      <input #searchBox class="search" type="search" placeholder="Search code, title…" aria-label="Search tasks"
+             [ngModel]="filters().search" (ngModelChange)="setFilter('search', $event)" />
+      <kbd class="hide-sm" aria-hidden="true">/</kbd>
+    </div>
+    <div class="segmented" role="group" aria-label="View">
+      <button [class.active]="view() === 'list'" (click)="setView('list')" [attr.aria-pressed]="view() === 'list'"><app-icon name="list" [size]="15" /> List</button>
+      <button [class.active]="view() === 'board'" (click)="setView('board')" [attr.aria-pressed]="view() === 'board'"><app-icon name="board" [size]="15" /> Board</button>
+    </div>
+    <span class="spacer"></span>
+    <a class="btn sm" [href]="exportUrl()" download title="Download all tasks as CSV"><app-icon name="download" [size]="15" /><span class="hide-sm">Export</span></a>
+    @if (ctx.canManage()) {
+      <button class="btn sm" (click)="importOpen.set(true)" title="Import tasks from CSV"><app-icon name="upload" [size]="15" /><span class="hide-sm">Import</span></button>
+    }
+    @if (ctx.canEdit()) {
+      <button class="btn primary sm" (click)="openNew()" title="New task (N)"><app-icon name="plus" [size]="15" /> New task</button>
+    }
+  </div>
+
+  <!-- Row 2: quick filters -->
+  <div class="pills" role="group" aria-label="Quick filters">
+    @for (q of quickOptions(); track q.key) {
+      <button class="pill" [class.active]="filters().quick === q.key" [attr.aria-pressed]="filters().quick === q.key"
+              (click)="setFilter('quick', q.key)">
+        <app-icon [name]="q.icon" [size]="14" /> {{ q.label }} <span class="count">{{ q.count }}</span>
+      </button>
+    }
+  </div>
+
+  <!-- Row 3: detailed filters -->
+  <div class="filters">
+    <select class="compact" [ngModel]="filters().sprint" (ngModelChange)="setFilter('sprint', $event)" aria-label="Sprint">
+      <option value="">All sprints</option>
+      @for (s of ctx.sprints(); track s.id) { <option [value]="'' + s.id">{{ s.name }}</option> }
+      <option value="none">No sprint</option>
+    </select>
+    <select class="compact" [ngModel]="filters().assignee" (ngModelChange)="setFilter('assignee', $event)" aria-label="Owner">
+      <option value="">Everyone</option>
+      @for (m of ctx.members(); track m.id) { <option [value]="'' + m.user.id">{{ m.user.name }}</option> }
+      <option value="none">Unassigned</option>
+    </select>
+    @if (view() === 'list') {
+      <select class="compact" [ngModel]="filters().status" (ngModelChange)="setFilter('status', $event)" aria-label="Status">
+        <option value="">Any status</option>
+        @for (s of statuses; track s.value) { <option [value]="s.value">{{ s.label }}</option> }
+      </select>
+    }
+    @if (filters().milestone) {
+      <select class="compact" [ngModel]="filters().milestone" (ngModelChange)="setFilter('milestone', $event)" aria-label="Milestone">
+        <option value="">Any milestone</option>
+        @for (m of ctx.milestones(); track m.id) { <option [value]="'' + m.id">{{ m.name }}</option> }
+      </select>
+    }
+    @if (hasFilters()) { <button class="btn ghost sm" (click)="clearFilters()"><app-icon name="x" [size]="14" /> Clear filters</button> }
+    <span class="spacer"></span>
+    <span class="faint num">{{ totals().count | plural: 'task' }} · {{ totals().sp }} SP · {{ totals().done }} SP done</span>
+  </div>
+
+  @if (!ctx.canEdit()) {
+    <div class="alert info"><app-icon name="info" [size]="14" /> You have view-only access. Open a task to read and join the discussion.</div>
+  }
+
+  @if (loading()) {
+    <div class="stack" style="gap: 10px; margin-top: 8px">
+      @for (i of [1, 2, 3, 4, 5, 6]; track i) { <div class="skeleton" style="height: 34px"></div> }
+    </div>
+  } @else if (!tasks().length) {
+    <div class="empty-state">
+      <span class="icon-circle"><app-icon [name]="hasFilters() ? 'search' : 'list'" [size]="22" /></span>
+      @if (hasFilters()) {
+        <h3>No tasks match these filters</h3>
+        <button class="btn sm" (click)="clearFilters()">Clear filters</button>
+      } @else {
+        <h3>No tasks yet</h3>
+        <p>Add tasks one by one, or import your Task Tracker sheet as CSV.</p>
+        <div class="row">
+          @if (ctx.canEdit()) { <button class="btn primary sm" (click)="openNew()"><app-icon name="plus" [size]="15" /> New task</button> }
+          @if (ctx.canManage()) { <button class="btn sm" (click)="importOpen.set(true)"><app-icon name="upload" [size]="15" /> Import CSV</button> }
+        </div>
+      }
+    </div>
+  } @else if (view() === 'list') {
+    <!-- LIST -->
+    <div class="table-wrap">
+      <table class="tasks">
+        <thead>
+          <tr>
+            <th>Code</th><th>Task</th><th>Sprint</th><th>Owner</th><th class="right">SP</th><th>Status</th>
+            <th style="min-width: 150px">% Done</th><th>Due</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (t of tasks(); track t.id) {
+            <tr [class.is-done]="t.status === 'done'" [attr.data-status]="t.status">
+              <td class="code" data-label="Code">{{ t.code || '—' }}</td>
+              <td class="title-cell">
+                <button class="link" (click)="open(t)">{{ t.title }}</button>
+                <span class="meta">
+                  @if (t.priority === 'high') { <span class="chip high">High</span> }
+                  @if (t.comment_count) { <span class="faint comments" [title]="t.comment_count + ' comments'"><app-icon name="message" [size]="13" /> {{ t.comment_count }}</span> }
+                </span>
+              </td>
+              <td class="nowrap" data-label="Sprint">{{ t.sprint_name ?? '—' }}</td>
+              <td class="nowrap" data-label="Owner">
+                @if (ctx.canAssign()) {
+                  <select class="ghost" [ngModel]="t.assignee" (ngModelChange)="setAssignee(t, $event)" [attr.aria-label]="'Owner of ' + t.title">
+                    <option [ngValue]="null">Unassigned</option>
+                    @for (m of ctx.members(); track m.id) { <option [ngValue]="m.user.id">{{ m.user.name }}</option> }
+                  </select>
+                } @else {
+                  {{ t.assignee_detail?.name ?? '—' }}
+                }
+              </td>
+              <td class="right num" data-label="SP">{{ t.story_points }}</td>
+              <td data-label="Status">
+                @if (ctx.canEdit()) {
+                  <select class="status-select" [attr.data-status]="t.status" [ngModel]="t.status"
+                          (ngModelChange)="setStatus(t, $event)" [attr.aria-label]="'Status of ' + t.title">
+                    @for (s of statuses; track s.value) { <option [value]="s.value">{{ s.label }}</option> }
+                  </select>
+                } @else {
+                  <span [class]="'chip ' + t.status">{{ label(t.status) }}</span>
+                }
+              </td>
+              <td data-label="% Done">
+                <div class="row pct">
+                  @if (ctx.canEdit()) {
+                    <input type="range" min="0" max="100" step="5" [value]="t.percent_done"
+                           (change)="setPercent(t, $any($event.target).value)" [attr.aria-label]="'% done for ' + t.title" />
+                  } @else {
+                    <div class="bar" style="flex: 1"><i [style.width.%]="t.percent_done"></i></div>
+                  }
+                  <span class="num">{{ t.percent_done }}%</span>
+                </div>
+              </td>
+              <td class="nowrap" data-label="Due" [class.overdue]="isOverdue(t)">
+                @if (isOverdue(t)) { <app-icon name="clock" [size]="13" /> }
+                {{ fmtDate(t.due_date, false) }}
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  } @else {
+    <!-- BOARD -->
+    <div class="board" cdkDropListGroup>
+      @for (col of columns(); track col.value) {
+        <section class="column" [attr.data-status]="col.value">
+          <header class="col-head">
+            <span [class]="'chip ' + col.value">{{ col.label }}</span>
+            <span class="faint num">{{ col.items.length }} · {{ col.sp }} SP</span>
+          </header>
+          <div class="col-body" cdkDropList [cdkDropListData]="col.value" [cdkDropListDisabled]="!ctx.canEdit()"
+               (cdkDropListDropped)="onDrop($event)" [attr.aria-label]="col.label + ' tasks'">
+            @for (t of col.items; track t.id) {
+              <article class="task-card" cdkDrag [cdkDragData]="t" (click)="openCard(t)" tabindex="0"
+                       (cdkDragStarted)="dragging = true" (cdkDragEnded)="endDrag()"
+                       (keydown.enter)="open(t)" [attr.aria-label]="t.title">
+                <div class="tc-top">
+                  <span class="code">{{ t.code }}</span>
+                  @if (t.priority === 'high') { <span class="chip high">High</span> }
+                  <span class="spacer"></span>
+                  <span class="sp num" title="Story points">{{ t.story_points }} SP</span>
+                </div>
+                <div class="tc-title">{{ t.title }}</div>
+                @if (t.percent_done > 0 && t.status !== 'done') {
+                  <div class="bar"><i [style.width.%]="t.percent_done"></i></div>
+                }
+                <div class="tc-foot">
+                  <span class="avatar sm" [title]="memberName(t.assignee)">{{ t.assignee ? initials(memberName(t.assignee)) : '–' }}</span>
+                  @if (t.sprint_name) { <span class="faint">{{ t.sprint_name }}</span> }
+                  <span class="spacer"></span>
+                  @if (t.comment_count) { <span class="faint row" style="gap: 3px"><app-icon name="message" [size]="12" />{{ t.comment_count }}</span> }
+                  @if (t.due_date) {
+                    <span class="faint row due" [class.overdue]="isOverdue(t)" style="gap: 3px"><app-icon name="calendar" [size]="12" />{{ fmtDate(t.due_date, false) }}</span>
+                  }
+                </div>
+                <div class="task-card placeholder" *cdkDragPlaceholder></div>
+              </article>
+            } @empty {
+              <div class="col-empty faint">{{ ctx.canEdit() ? 'Drop tasks here' : 'No tasks' }}</div>
+            }
+          </div>
+        </section>
+      }
+    </div>
+  }
+
+  @if (ctx.canEdit()) {
+    <p class="faint hint hide-sm">
+      Shortcuts: <kbd>/</kbd> search · <kbd>N</kbd> new task@if (view() === 'board') { · drag cards between columns to change status }
+    </p>
+  }
+</div>
+
+@if (drawerOpen()) {
+  <app-task-drawer [task]="drawerTask()" [defaults]="newDefaults()"
+                   (saved)="onSaved($event)" (deleted)="onDeleted()" (closed)="closeDrawer()" />
+}
+
+@if (importOpen()) {
+  <app-modal title="Import tasks from CSV" (closed)="closeImport()">
+    <p class="muted" style="margin-top: 0">
+      Export your <b>Task Tracker</b> sheet as CSV and upload it. Recognised columns (any order, title rows above
+      the header are skipped): <b>ID/Code, Task/Title, Sprint, Owner, SP, Status, % Done, Priority, Start, Due,
+      Milestone, Description</b>. Rows whose code already exists update that task. Owners are matched to project
+      members by username, email or name; unknown sprints and milestones are created.
+    </p>
+    <label class="dropzone">
+      <app-icon name="upload" [size]="22" />
+      <span>{{ importFile ? importFile.name : 'Choose a .csv file' }}</span>
+      <input type="file" accept=".csv,text/csv" (change)="onFile($event)" />
+    </label>
+    @if (importResult(); as r) {
+      <div class="alert" [class.info]="r.created || r.updated" [class.error]="!r.created && !r.updated" style="margin-top: 12px">
+        {{ r.created }} created · {{ r.updated }} updated · {{ r.skipped }} blank rows skipped
+        @for (w of r.warnings; track $index) { <div>• {{ w }}</div> }
+      </div>
+    }
+    <div class="form-actions">
+      <button class="btn" (click)="closeImport()">{{ importResult() ? 'Done' : 'Cancel' }}</button>
+      <button class="btn primary" [disabled]="!importFile || importBusy()" (click)="runImport()">
+        {{ importBusy() ? 'Importing…' : 'Import' }}
+      </button>
+    </div>
+  </app-modal>
+}

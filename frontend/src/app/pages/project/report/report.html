@@ -1,0 +1,319 @@
+<!-- Screen-only controls -->
+<div class="card controls no-print">
+  <div class="card-head">
+    <h2>Reports</h2>
+    <span class="spacer"></span>
+    <button class="btn sm" (click)="load()" [disabled]="loading()">{{ loading() ? 'Refreshing…' : 'Refresh data' }}</button>
+    <button class="btn primary" (click)="print()" [disabled]="!ready() || loading()">Print / Save as PDF</button>
+  </div>
+
+  @if (ctx.isOwner()) {
+    <div class="row wrap kind-row">
+      <div class="segmented" role="group" aria-label="Report type">
+        <button type="button" [class.active]="kind() === 'general'" [attr.aria-pressed]="kind() === 'general'"
+                (click)="setKind('general')">General project report</button>
+        <button type="button" [class.active]="kind() === 'individual'" [attr.aria-pressed]="kind() === 'individual'"
+                (click)="setKind('individual')">Individual report</button>
+      </div>
+      @if (kind() === 'individual') {
+        <label class="row member-pick">
+          <span class="faint">Team member</span>
+          <select class="compact" [ngModel]="memberChoice()" (ngModelChange)="setMember($event)" aria-label="Team member">
+            <option [ngValue]="'all'">Everyone (one report per page)</option>
+            @for (m of people(); track m.id) {
+              <option [ngValue]="m.user.id">{{ m.user.name }} · {{ label(m.role) }}</option>
+            }
+          </select>
+        </label>
+      }
+    </div>
+  } @else {
+    <p class="faint scope-note">
+      Your individual report for this project. Only project owners can print the general project report or
+      other members' reports.
+    </p>
+  }
+
+  <div class="options">
+    <span class="faint">Include:</span>
+    @if (kind() === 'general') {
+      @for (o of sectionOptions; track o.key) {
+        <label class="opt"><input type="checkbox" [(ngModel)]="include[o.key]" /> {{ o.label }}</label>
+      }
+    } @else {
+      @for (o of memberSectionOptions; track o.key) {
+        <label class="opt"><input type="checkbox" [(ngModel)]="memberInclude[o.key]" /> {{ o.label }}</label>
+      }
+    }
+  </div>
+  <label class="field">
+    <span>{{ kind() === 'general' ? 'Summary / notes for this report' : 'Notes for this report' }} (optional, printed at the top, not saved)</span>
+    <textarea [(ngModel)]="summary"
+              [placeholder]="kind() === 'general' ? 'e.g. Sprint 1 started on schedule. Main concern is the test environment…' : 'e.g. Strong sprint; pairing on the payment API next sprint…'"></textarea>
+  </label>
+  <p class="faint" style="margin: 8px 0 0">To get a PDF, pick “Save as PDF” as the printer in the print dialog.</p>
+</div>
+
+@if (error()) { <div class="alert error">{{ error() }}</div> }
+
+@if (kind() === 'individual') {
+  @for (mr of memberReports(); track mr.member.id; let first = $first) {
+    <app-member-report-doc [class.page-break]="!first" [report]="mr" [include]="memberInclude" [notes]="summary" />
+  }
+  @if (loading() && !memberReports().length) { <p class="muted">Building report…</p> }
+} @else {
+  @if (report(); as r) {
+    <article class="doc">
+      <!-- Header -->
+      <header class="doc-head">
+        <div>
+          <app-logo class="doc-logo" [height]="24" />
+      <div class="eyebrow">Project status report</div>
+          <h1>{{ r.dashboard.project.name }}@if (r.dashboard.project.code) { <span class="code">({{ r.dashboard.project.code }})</span> }</h1>
+          @if (r.dashboard.project.description) { <p class="muted desc">{{ r.dashboard.project.description }}</p> }
+        </div>
+        <dl class="meta">
+          <dt>Report date</dt><dd>{{ generatedAt(r.generated_at) }}</dd>
+          <dt>Prepared by</dt><dd>{{ r.generated_by.name }}</dd>
+          @if (r.dashboard.window; as w) {
+            <dt>Window</dt><dd>{{ fmtDate(w.start) }} – {{ fmtDate(w.end) }}</dd>
+            <dt>Time</dt>
+            <dd>
+              @if (r.dashboard.today < w.start) { Starts in {{ w.days_left - w.days_total + 1 | plural: 'day' }} }
+              @else if (r.dashboard.today > w.end) { Window closed }
+              @else { Day {{ w.days_elapsed }} of {{ w.days_total }} · {{ w.days_left | plural: 'day' }} left }
+            </dd>
+          }
+          <dt>Release</dt><dd>{{ fmtDate(r.dashboard.key_figures.release_date) }}</dd>
+        </dl>
+      </header>
+
+      @if (summary.trim()) {
+        <section>
+          <h2>Summary</h2>
+          <p class="pre">{{ summary }}</p>
+        </section>
+      }
+
+      <!-- Key figures + progress -->
+      <section>
+        <h2>Key figures &amp; progress</h2>
+        <div class="figures">
+          <div><span>Complete (SP)</span><b>{{ r.dashboard.live_progress.percent_complete }}%</b></div>
+          <div><span>SP done</span><b>{{ r.dashboard.live_progress.sp_done }} / {{ r.dashboard.key_figures.total_sp }}</b></div>
+          <div><span>Tasks</span><b>{{ r.dashboard.key_figures.tasks }}</b></div>
+          <div><span>Developers</span><b>{{ r.dashboard.key_figures.developers }}</b></div>
+          <div><span>Sprints</span><b>{{ r.dashboard.key_figures.sprints_label }}</b></div>
+        </div>
+        <div class="bar big"><i [style.width.%]="r.dashboard.live_progress.percent_complete"></i></div>
+        <div class="table-wrap"><table class="compact-table">
+          <tbody>
+            <tr>
+              <td>Done</td><td class="num right">{{ r.dashboard.live_progress.tasks_done }}</td>
+              <td>In progress</td><td class="num right">{{ r.dashboard.live_progress.tasks_in_progress }}</td>
+              <td>Blocked</td><td class="num right">{{ r.dashboard.live_progress.tasks_blocked }}</td>
+              <td>Not started</td><td class="num right">{{ r.dashboard.live_progress.tasks_not_started }}</td>
+            </tr>
+            <tr>
+              <td>Open risks</td><td class="num right">{{ r.dashboard.live_progress.open_risks }}</td>
+              <td>Open issues</td><td class="num right">{{ r.dashboard.live_progress.open_issues }}</td>
+              <td>Overdue tasks</td><td class="num right">{{ r.dashboard.live_progress.overdue_tasks }}</td>
+              <td>Earned SP</td><td class="num right">{{ r.dashboard.live_progress.earned_sp }}</td>
+            </tr>
+          </tbody>
+        </table></div>
+        <p class="faint">
+          Next open milestone:
+          @if (r.dashboard.milestones.next_open; as m) { <b>{{ m.name }}</b>, due {{ fmtDate(m.due_date) }} }
+          @else { none }
+        </p>
+      </section>
+
+      @if (include.attention) {
+        <section>
+          <h2>Needs attention</h2>
+          @if (!blocked().length && !overdue().length) {
+            <p class="muted">No blocked or overdue tasks.</p>
+          } @else {
+            <div class="table-wrap"><table>
+              <thead><tr><th>Code</th><th>Task</th><th>Owner</th><th>Sprint</th><th class="right">SP</th><th>Problem</th><th>Due</th></tr></thead>
+              <tbody>
+                @for (t of blocked(); track t.id) {
+                  <tr><td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td>{{ t.assignee_detail?.name ?? '—' }}</td><td>{{ t.sprint_name ?? '—' }}</td><td class="num right">{{ t.story_points }}</td><td><b>Blocked</b></td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td></tr>
+                }
+                @for (t of overdue(); track t.id) {
+                  @if (t.status !== 'blocked') {
+                    <tr><td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td>{{ t.assignee_detail?.name ?? '—' }}</td><td>{{ t.sprint_name ?? '—' }}</td><td class="num right">{{ t.story_points }}</td><td><b>Overdue</b> ({{ t.percent_done }}%)</td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td></tr>
+                  }
+                }
+              </tbody>
+            </table></div>
+          }
+        </section>
+      }
+
+      @if (include.burndown && r.dashboard.burndown) {
+        <section class="keep">
+          <h2>Burndown</h2>
+          <app-burndown-chart [points]="r.dashboard.burndown" [today]="r.dashboard.today" />
+        </section>
+      }
+
+      @if (include.milestones) {
+        <section>
+          <h2>Milestones</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Milestone</th><th>Sprint</th><th>Due</th><th class="right">SP done</th><th class="right">Progress</th><th>Status</th></tr></thead>
+            <tbody>
+              @for (m of r.dashboard.milestones.items; track m.id) {
+                <tr>
+                  <td>{{ m.name }}</td><td>{{ m.sprint_name ?? '—' }}</td><td class="nowrap">{{ fmtDate(m.due_date) }}</td>
+                  <td class="num right">{{ m.sp_done }} / {{ m.sp_total }}</td><td class="num right">{{ m.progress }}%</td>
+                  <td>{{ m.is_done ? 'Done' : m.overdue ? 'Overdue' : 'Open' }}</td>
+                </tr>
+              } @empty { <tr><td colspan="6" class="muted">No milestones.</td></tr> }
+            </tbody>
+          </table></div>
+        </section>
+      }
+
+      @if (include.sprints) {
+        <section>
+          <h2>Sprint progress</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Sprint</th><th>Dates</th><th class="right">Tasks</th><th class="right">SP done</th><th class="right">Progress</th></tr></thead>
+            <tbody>
+              @for (s of r.dashboard.sprints; track s.id) {
+                <tr [class.current]="s.is_current">
+                  <td>{{ s.name }}@if (s.is_current) { <span class="faint"> (current)</span> }</td>
+                  <td class="nowrap">{{ fmtDate(s.start_date, false) }} – {{ fmtDate(s.end_date) }}</td>
+                  <td class="num right">{{ s.task_count }}</td>
+                  <td class="num right">{{ s.sp_done }} / {{ s.sp_total }}</td>
+                  <td class="num right">{{ s.progress }}%</td>
+                </tr>
+              } @empty { <tr><td colspan="5" class="muted">No sprints.</td></tr> }
+            </tbody>
+          </table></div>
+        </section>
+      }
+
+      @if (include.workload) {
+        <section>
+          <h2>Developer workload (story points by sprint)</h2>
+          <div class="table-wrap"><table>
+            <thead>
+              <tr>
+                <th>Developer</th>
+                @for (s of r.dashboard.workload.sprints; track s.id) { <th class="right">{{ s.name }}</th> }
+                @if (r.dashboard.workload.has_unscheduled) { <th class="right">No sprint</th> }
+                <th class="right">Total</th><th class="right">Done</th><th class="right">% of total</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of r.dashboard.workload.rows; track row.user.id) {
+                <tr>
+                  <td class="nowrap">{{ row.user.name }}</td>
+                  @for (s of r.dashboard.workload.sprints; track s.id) { <td class="num right">{{ sp(row, s.id) }}</td> }
+                  @if (r.dashboard.workload.has_unscheduled) { <td class="num right">{{ row.unscheduled }}</td> }
+                  <td class="num right"><b>{{ row.total }}</b></td><td class="num right">{{ row.done }}</td><td class="num right">{{ row.percent_of_total }}%</td>
+                </tr>
+              }
+            </tbody>
+            <tfoot>
+              <tr>
+                <td>Total</td>
+                @for (s of r.dashboard.workload.sprints; track s.id) { <td class="num right">{{ sp(r.dashboard.workload.totals, s.id) }}</td> }
+                @if (r.dashboard.workload.has_unscheduled) { <td class="num right">{{ r.dashboard.workload.totals.unscheduled }}</td> }
+                <td class="num right">{{ r.dashboard.workload.totals.total }}</td><td class="num right">{{ r.dashboard.live_progress.sp_done }}</td><td></td>
+              </tr>
+            </tfoot>
+          </table></div>
+        </section>
+      }
+
+      @if (include.risks) {
+        <section>
+          <h2>Open risks ({{ r.open_risks.length }})</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Risk</th><th>Prob.</th><th>Impact</th><th class="right">Score</th><th>Owner</th><th>Status</th><th>Mitigation</th></tr></thead>
+            <tbody>
+              @for (k of r.open_risks; track k.id) {
+                <tr>
+                  <td>{{ k.title }}</td><td>{{ levelLabel(k.probability) }}</td><td>{{ levelLabel(k.impact) }}</td>
+                  <td class="num right"><b>{{ k.score }}</b></td><td class="nowrap">{{ k.owner_detail?.name ?? '—' }}</td>
+                  <td>{{ label(k.status) }}</td><td>{{ k.mitigation || '—' }}</td>
+                </tr>
+              } @empty { <tr><td colspan="7" class="muted">No open risks.</td></tr> }
+            </tbody>
+          </table></div>
+        </section>
+      }
+
+      @if (include.issues) {
+        <section>
+          <h2>Open issues ({{ r.open_issues.length }})</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Issue</th><th>Severity</th><th>Status</th><th>Owner</th><th>Related task</th><th>Logged</th></tr></thead>
+            <tbody>
+              @for (i of r.open_issues; track i.id) {
+                <tr>
+                  <td>{{ i.title }}</td><td>{{ label(i.severity) }}</td><td>{{ label(i.status) }}</td>
+                  <td class="nowrap">{{ i.owner_detail?.name ?? '—' }}</td><td>{{ i.task_label ?? '—' }}</td>
+                  <td class="nowrap">{{ fmtDate(i.created_at.slice(0, 10), false) }}</td>
+                </tr>
+              } @empty { <tr><td colspan="6" class="muted">No open issues.</td></tr> }
+            </tbody>
+          </table></div>
+        </section>
+      }
+
+      @if (include.tasks) {
+        <section>
+          <h2>Task list</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Code</th><th>Task</th><th>Owner</th><th class="right">SP</th><th>Status</th><th class="right">% Done</th><th>Due</th></tr></thead>
+            @for (g of taskGroups(); track g.name) {
+              <tbody>
+                <tr class="group"><td colspan="7">{{ g.name }} · {{ g.tasks.length | plural: 'task' }} · {{ g.done }} / {{ g.sp }} SP done</td></tr>
+                @for (t of g.tasks; track t.id) {
+                  <tr>
+                    <td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td class="nowrap">{{ t.assignee_detail?.name ?? '—' }}</td>
+                    <td class="num right">{{ t.story_points }}</td><td class="nowrap">{{ label(t.status) }}</td>
+                    <td class="num right">{{ t.percent_done }}%</td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td>
+                  </tr>
+                }
+              </tbody>
+            }
+          </table></div>
+        </section>
+      }
+
+      @if (include.team) {
+        <section class="keep">
+          <h2>Team</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Role</th><th>Email</th></tr></thead>
+            <tbody>
+              @for (m of r.members; track m.id) {
+                <tr><td>{{ m.user.name }}</td><td>{{ label(m.role) }}</td><td>{{ m.email }}</td></tr>
+              }
+            </tbody>
+          </table></div>
+        </section>
+      }
+
+      @if (include.signoff) {
+        <section class="signoff keep">
+          <div><span>Prepared by</span><b>{{ r.generated_by.name }}</b><i></i><span>Signature &amp; date</span></div>
+          <div><span>Reviewed / approved by</span><b>&nbsp;</b><i></i><span>Signature &amp; date</span></div>
+        </section>
+      }
+
+      <footer class="doc-foot faint">
+        {{ r.dashboard.project.name }} · status report generated {{ generatedAt(r.generated_at) }} by {{ r.generated_by.name }}
+      </footer>
+    </article>
+  } @else if (loading()) {
+    <p class="muted">Building report…</p>
+  }
+}

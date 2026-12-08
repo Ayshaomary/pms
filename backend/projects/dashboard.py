@@ -189,3 +189,65 @@ def build_dashboard(project):
         "current_sprint_id": current_sprint_id,
         "burndown": burndown,
     }
+
+
+def build_member_summary(project, user):
+    """Figures for one member's individual report: their tasks, story points, sprints and what needs attention.
+
+    Uses the same rules as build_dashboard (SP done = SP of Done tasks; earned SP counts % Done),
+    so an individual report agrees with the general report's workload row for that person.
+    """
+    today = timezone.localdate()
+    all_tasks = list(project.tasks.all())
+    tasks = [t for t in all_tasks if t.assignee_id == user.id]
+    project_sp = sum(t.story_points for t in all_tasks)
+
+    sp_total = sum(t.story_points for t in tasks)
+    sp_done = sum(t.story_points for t in tasks if t.status == Task.Status.DONE)
+    earned = sum(t.story_points * t.percent_done / 100.0 for t in tasks)
+    status_counts = defaultdict(int)
+    for t in tasks:
+        status_counts[t.status] += 1
+    overdue = [t for t in tasks if t.due_date and t.due_date < today and t.status != Task.Status.DONE]
+    # Done tasks with a due date: finished on or before it?
+    dated_done = [t for t in tasks if t.status == Task.Status.DONE and t.due_date and t.completed_at]
+    on_time = sum(1 for t in dated_done if timezone.localdate(t.completed_at) <= t.due_date)
+
+    sprints = []
+    for s in project.sprints.all():
+        s_tasks = [t for t in tasks if t.sprint_id == s.id]
+        if not s_tasks:
+            continue
+        s_total = sum(t.story_points for t in s_tasks)
+        s_done = sum(t.story_points for t in s_tasks if t.status == Task.Status.DONE)
+        sprints.append({
+            "id": s.id, "name": s.name, "start_date": s.start_date, "end_date": s.end_date,
+            "is_current": bool(s.start_date and s.end_date and s.start_date <= today <= s.end_date),
+            "task_count": len(s_tasks), "sp_total": s_total, "sp_done": s_done, "progress": _pct(s_done, s_total),
+        })
+    unscheduled = [t for t in tasks if t.sprint_id is None]
+    if unscheduled:
+        u_total = sum(t.story_points for t in unscheduled)
+        u_done = sum(t.story_points for t in unscheduled if t.status == Task.Status.DONE)
+        sprints.append({
+            "id": None, "name": "No sprint", "start_date": None, "end_date": None, "is_current": False,
+            "task_count": len(unscheduled), "sp_total": u_total, "sp_done": u_done, "progress": _pct(u_done, u_total),
+        })
+
+    return {
+        "today": today,
+        "tasks": len(tasks),
+        "sp_total": sp_total,
+        "sp_done": sp_done,
+        "percent_complete": _pct(sp_done, sp_total),
+        "earned_sp": round(earned, 1),
+        "percent_of_project": _pct(sp_total, project_sp),
+        "tasks_done": status_counts[Task.Status.DONE],
+        "tasks_in_progress": status_counts[Task.Status.IN_PROGRESS],
+        "tasks_blocked": status_counts[Task.Status.BLOCKED],
+        "tasks_not_started": status_counts[Task.Status.NOT_STARTED],
+        "overdue_tasks": len(overdue),
+        "done_with_due_date": len(dated_done),
+        "done_on_time": on_time,
+        "sprints": sprints,
+    }

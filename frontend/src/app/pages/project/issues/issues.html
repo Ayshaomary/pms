@@ -1,0 +1,102 @@
+<section class="card">
+  <div class="card-head">
+    <h2>Issue log</h2>
+    @if (criticalCount()) {
+      <span class="chip critical">{{ criticalCount() }} critical</span>
+    }
+    <span class="spacer"></span>
+    @if (ctx.canEdit()) { <button class="btn primary sm" (click)="edit(null)"><app-icon name="plus" [size]="15" /> Log issue</button> }
+  </div>
+
+  <div class="filters">
+    <div class="pills">
+      @for (p of pills(); track p.key) {
+        <button class="pill" [class.active]="status() === p.key" (click)="status.set(p.key)">{{ p.label }} <span class="count">{{ p.count }}</span></button>
+      }
+    </div>
+    <span class="spacer"></span>
+    <select class="compact" [ngModel]="severity()" (ngModelChange)="severity.set($event)" aria-label="Severity">
+      <option value="">Any severity</option>
+      @for (s of severities; track s.value) { <option [value]="s.value">{{ s.label }}</option> }
+    </select>
+  </div>
+
+  @if (loading()) {
+    <div class="stack">@for (i of [1, 2, 3, 4]; track i) { <div class="skeleton" style="height: 52px"></div> }</div>
+  } @else if (!issues().length) {
+    <div class="empty-state">
+      <span class="icon-circle"><app-icon [name]="all().length ? 'check' : 'bug'" [size]="22" /></span>
+      @if (all().length) {
+        <h3>Nothing here</h3>
+        <p>No issues match this filter.</p>
+      } @else {
+        <h3>No issues logged</h3>
+        <p>Log problems as they come up so the team can see who owns each one.</p>
+        @if (ctx.canEdit()) { <button class="btn primary sm" (click)="edit(null)"><app-icon name="plus" [size]="15" /> Log issue</button> }
+      }
+    </div>
+  } @else {
+    <ul class="issue-list">
+      @for (i of issues(); track i.id) {
+        <li class="issue" [attr.data-severity]="i.severity" [class.inactive]="i.status === 'resolved' || i.status === 'closed'"
+            (click)="edit(i)" (keydown.enter)="edit(i)" tabindex="0" role="button" [attr.aria-label]="'Open issue ' + i.title">
+          <span [class]="'chip sev ' + i.severity">{{ label(i.severity) }}</span>
+          <span class="body">
+            <span class="title">{{ i.title }}</span>
+            <span class="faint meta">
+              Logged {{ timeAgo(i.created_at) }}@if (i.reported_by_detail) { by {{ i.reported_by_detail.name }} }
+              @if (i.task_label) { · <app-icon name="list" [size]="12" /> {{ i.task_label }} }
+            </span>
+          </span>
+          @if (ctx.canEdit()) {
+            <select class="status-pill" [attr.data-status]="i.status" [ngModel]="i.status"
+                    (click)="$event.stopPropagation()" (keydown.enter)="$event.stopPropagation()"
+                    (ngModelChange)="quickStatus(i, $event)" [attr.aria-label]="'Status of ' + i.title">
+              @for (s of statuses; track s.value) { <option [value]="s.value">{{ s.label }}</option> }
+            </select>
+          } @else {
+            <span [class]="'chip ' + i.status">{{ label(i.status) }}</span>
+          }
+          <span class="avatar" [title]="i.owner_detail?.name ?? 'No owner'">{{ i.owner_detail ? initials(i.owner_detail.name) : '–' }}</span>
+        </li>
+      }
+    </ul>
+  }
+</section>
+
+@if (editing(); as e) {
+  <app-modal [title]="e.id ? (ctx.canEdit() ? 'Edit issue' : 'Issue') : 'Log issue'" (closed)="editing.set(null)">
+    @if (formError()) { <div class="alert error">{{ formError() }}</div> }
+    <form (ngSubmit)="save()">
+      <fieldset [disabled]="!ctx.canEdit()">
+        <div class="form-grid">
+          <label class="field full"><span>Title *</span><input name="title" required [(ngModel)]="e.title" /></label>
+          <label class="field"><span>Severity</span>
+            <select name="sev" [(ngModel)]="e.severity">@for (s of severities; track s.value) { <option [value]="s.value">{{ s.label }}</option> }</select>
+          </label>
+          <label class="field"><span>Status</span>
+            <select name="st" [(ngModel)]="e.status">@for (s of statuses; track s.value) { <option [value]="s.value">{{ s.label }}</option> }</select>
+          </label>
+          <label class="field"><span>Owner</span>
+            <select name="o" [(ngModel)]="e.owner">
+              <option [ngValue]="null">— None —</option>
+              @for (m of ctx.members(); track m.id) { <option [ngValue]="m.user.id">{{ m.user.name }}</option> }
+            </select>
+          </label>
+          <label class="field"><span>Related task</span>
+            <select name="t" [(ngModel)]="e.task">
+              <option [ngValue]="null">— None —</option>
+              @for (t of tasks(); track t.id) { <option [ngValue]="t.id">{{ t.code ? t.code + ' ' : '' }}{{ t.title }}</option> }
+            </select>
+          </label>
+          <label class="field full"><span>Description</span><textarea name="d" [(ngModel)]="e.description" placeholder="What happened, where, and what is the impact?"></textarea></label>
+        </div>
+      </fieldset>
+      <div class="form-actions">
+        @if (e.id && ctx.canManage()) { <button type="button" class="btn danger" (click)="remove(e.id)">Delete</button><span class="spacer"></span> }
+        <button type="button" class="btn" (click)="editing.set(null)">{{ ctx.canEdit() ? 'Cancel' : 'Close' }}</button>
+        @if (ctx.canEdit()) { <button class="btn primary" [disabled]="!e.title">Save</button> }
+      </div>
+    </form>
+  </app-modal>
+}

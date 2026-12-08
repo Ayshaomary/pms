@@ -40,8 +40,9 @@ class ProjectSerializer(serializers.ModelSerializer):
         errors = {}
 
         # New projects must be planned forward from today. (Existing projects may already
-        # have started, so editing them only checks the dates against each other.)
-        if self.instance is None:
+        # have started, and an imported plan may describe one that has, so editing and
+        # importing only check the dates against each other.)
+        if self.instance is None and not self.context.get("imported"):
             today = timezone.localdate()
             if release and release <= today:
                 errors["release_date"] = "Release date must be a future date."
@@ -78,15 +79,26 @@ class ProjectScopedSerializer(serializers.ModelSerializer):
 
 
 class MembershipSerializer(serializers.ModelSerializer):
-    """Existing members. New people join through an Invitation."""
+    """Existing members. New people join through an Invitation.
+
+    Email addresses are personal data: managers and owners (who run the team) see everyone's;
+    other members see only their own.
+    """
 
     user = UserBriefSerializer(read_only=True)
-    email = serializers.EmailField(source="user.email", read_only=True)
+    email = serializers.SerializerMethodField()
 
     class Meta:
         model = Membership
         fields = ["id", "user", "email", "role", "joined_at"]
         read_only_fields = ["id", "joined_at"]
+
+    def get_email(self, obj):
+        viewer = self.context.get("membership")
+        if viewer is not None and (viewer.rank >= Membership.RANK[Membership.Role.MANAGER]
+                                   or viewer.user_id == obj.user_id):
+            return obj.user.email
+        return None
 
 
 class InvitationSerializer(serializers.ModelSerializer):

@@ -1,0 +1,223 @@
+@let r = report();
+@let s = r.summary;
+<article class="doc">
+  <header class="doc-head">
+    <div>
+      <app-logo class="doc-logo" [height]="24" />
+      <div class="eyebrow">Individual report</div>
+      <h1>{{ r.member.user.name }}</h1>
+      <p class="muted desc">
+        {{ label(r.member.role) }} on {{ r.project.name }}@if (r.project.code) { ({{ r.project.code }}) }
+      </p>
+    </div>
+    <dl class="meta">
+      <dt>Report date</dt><dd>{{ generatedAt(r.generated_at) }}</dd>
+      <dt>Prepared by</dt><dd>{{ r.generated_by.name }}</dd>
+      <dt>Username</dt><dd>{{ r.member.user.username }}</dd>
+      @if (r.member.email) { <dt>Email</dt><dd>{{ r.member.email }}</dd> }
+      @if (r.project.start_date) {
+        <dt>Window</dt><dd>{{ fmtDate(r.project.start_date) }} – {{ fmtDate(r.project.end_date) }}</dd>
+      }
+      <dt>Release</dt><dd>{{ fmtDate(r.project.release_date) }}</dd>
+    </dl>
+  </header>
+
+  @if (notes().trim()) {
+    <section>
+      <h2>Notes</h2>
+      <p class="pre">{{ notes() }}</p>
+    </section>
+  }
+
+  <section>
+    <h2>Summary</h2>
+    @if (!s.tasks) {
+      <p class="muted">No tasks are assigned to {{ name() }} in this project.</p>
+    } @else {
+      <div class="figures">
+        <div><span>Complete (SP)</span><b>{{ s.percent_complete }}%</b></div>
+        <div><span>SP done</span><b>{{ s.sp_done }} / {{ s.sp_total }}</b></div>
+        <div><span>Tasks</span><b>{{ s.tasks }}</b></div>
+        <div><span>Share of project SP</span><b>{{ s.percent_of_project }}%</b></div>
+        <div><span>Done on time</span><b>{{ onTime() === null ? '—' : onTime() + '%' }}</b></div>
+      </div>
+      <div class="bar big"><i [style.width.%]="s.percent_complete"></i></div>
+      <div class="table-wrap"><table class="compact-table">
+        <tbody>
+          <tr>
+            <td>Done</td><td class="num right">{{ s.tasks_done }}</td>
+            <td>In progress</td><td class="num right">{{ s.tasks_in_progress }}</td>
+            <td>Blocked</td><td class="num right">{{ s.tasks_blocked }}</td>
+            <td>Not started</td><td class="num right">{{ s.tasks_not_started }}</td>
+          </tr>
+          <tr>
+            <td>Overdue</td><td class="num right">{{ s.overdue_tasks }}</td>
+            <td>Earned SP</td><td class="num right">{{ s.earned_sp }}</td>
+            <td>Open risks owned</td><td class="num right">{{ r.open_risks.length }}</td>
+            <td>Comments written</td><td class="num right">{{ r.comments }}</td>
+          </tr>
+        </tbody>
+      </table></div>
+      <p class="faint">
+        Earned SP counts partly finished work by % Done.
+        @if (s.done_with_due_date) {
+          "Done on time": {{ s.done_on_time }} of {{ s.done_with_due_date | plural: 'finished task' }} with a due date
+          were finished by it.
+        } @else {
+          "Done on time" appears once a task with a due date is finished.
+        }
+      </p>
+    }
+  </section>
+
+  @if (include().attention) {
+    <section>
+      <h2>Needs attention</h2>
+      @if (!blocked().length && !overdue().length) {
+        <p class="muted">No blocked or overdue tasks.</p>
+      } @else {
+        <div class="table-wrap"><table>
+          <thead><tr><th>Code</th><th>Task</th><th>Sprint</th><th class="right">SP</th><th>Problem</th><th>Due</th></tr></thead>
+          <tbody>
+            @for (t of blocked(); track t.id) {
+              <tr><td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td>{{ t.sprint_name ?? '—' }}</td><td class="num right">{{ t.story_points }}</td><td><b>Blocked</b></td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td></tr>
+            }
+            @for (t of overdue(); track t.id) {
+              <tr><td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td>{{ t.sprint_name ?? '—' }}</td><td class="num right">{{ t.story_points }}</td><td><b>Overdue</b> ({{ t.percent_done }}%)</td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td></tr>
+            }
+          </tbody>
+        </table></div>
+      }
+    </section>
+  }
+
+  @if (include().sprints && s.sprints.length) {
+    <section>
+      <h2>Work by sprint</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Sprint</th><th>Dates</th><th class="right">Tasks</th><th class="right">SP done</th><th class="right">Progress</th></tr></thead>
+        <tbody>
+          @for (x of s.sprints; track x.name) {
+            <tr [class.current]="x.is_current">
+              <td>{{ x.name }}@if (x.is_current) { <span class="faint"> (current)</span> }</td>
+              <td class="nowrap">@if (x.start_date) { {{ fmtDate(x.start_date, false) }} – {{ fmtDate(x.end_date) }} } @else { — }</td>
+              <td class="num right">{{ x.task_count }}</td>
+              <td class="num right">{{ x.sp_done }} / {{ x.sp_total }}</td>
+              <td class="num right">{{ x.progress }}%</td>
+            </tr>
+          }
+        </tbody>
+        <tfoot>
+          <tr><td>Total</td><td></td><td class="num right">{{ s.tasks }}</td><td class="num right">{{ s.sp_done }} / {{ s.sp_total }}</td><td class="num right">{{ s.percent_complete }}%</td></tr>
+        </tfoot>
+      </table></div>
+    </section>
+  }
+
+  @if (include().tasks && s.tasks) {
+    <section>
+      <h2>Tasks</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Code</th><th>Task</th><th>Sprint</th><th class="right">SP</th><th>Status</th><th class="right">% Done</th><th>Due</th></tr></thead>
+        @if (openTasks().length) {
+          <tbody>
+            <tr class="group"><td colspan="7">Open · {{ openTasks().length | plural: 'task' }}</td></tr>
+            @for (t of openTasks(); track t.id) {
+              <tr>
+                <td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td class="nowrap">{{ t.sprint_name ?? '—' }}</td>
+                <td class="num right">{{ t.story_points }}</td><td class="nowrap">{{ label(t.status) }}</td>
+                <td class="num right">{{ t.percent_done }}%</td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td>
+              </tr>
+            }
+          </tbody>
+        }
+        @if (doneTasks().length) {
+          <tbody>
+            <tr class="group"><td colspan="7">Done · {{ doneTasks().length | plural: 'task' }}</td></tr>
+            @for (t of doneTasks(); track t.id) {
+              <tr>
+                <td class="code-cell">{{ t.code }}</td><td>{{ t.title }}</td><td class="nowrap">{{ t.sprint_name ?? '—' }}</td>
+                <td class="num right">{{ t.story_points }}</td><td class="nowrap">{{ label(t.status) }}</td>
+                <td class="num right">{{ t.percent_done }}%</td><td class="nowrap">{{ fmtDate(t.due_date, false) }}</td>
+              </tr>
+            }
+          </tbody>
+        }
+      </table></div>
+    </section>
+  }
+
+  @if (include().risks) {
+    <section>
+      <h2>Open risks owned ({{ r.open_risks.length }})</h2>
+      @if (!r.open_risks.length) {
+        <p class="muted">{{ name() }} owns no open risks.</p>
+      } @else {
+        <div class="table-wrap"><table>
+          <thead><tr><th>Risk</th><th>Prob.</th><th>Impact</th><th class="right">Score</th><th>Status</th><th>Mitigation</th></tr></thead>
+          <tbody>
+            @for (k of r.open_risks; track k.id) {
+              <tr>
+                <td>{{ k.title }}</td><td>{{ levelLabel(k.probability) }}</td><td>{{ levelLabel(k.impact) }}</td>
+                <td class="num right"><b>{{ k.score }}</b></td><td>{{ label(k.status) }}</td><td>{{ k.mitigation || '—' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table></div>
+      }
+    </section>
+  }
+
+  @if (include().issues) {
+    <section>
+      <h2>Open issues owned ({{ r.open_issues.length }})</h2>
+      @if (!r.open_issues.length) {
+        <p class="muted">{{ name() }} owns no open issues.</p>
+      } @else {
+        <div class="table-wrap"><table>
+          <thead><tr><th>Issue</th><th>Severity</th><th>Status</th><th>Related task</th><th>Logged</th></tr></thead>
+          <tbody>
+            @for (i of r.open_issues; track i.id) {
+              <tr>
+                <td>{{ i.title }}</td><td>{{ label(i.severity) }}</td><td>{{ label(i.status) }}</td>
+                <td>{{ i.task_label ?? '—' }}</td><td class="nowrap">{{ fmtDate(i.created_at.slice(0, 10), false) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table></div>
+      }
+    </section>
+  }
+
+  @if (include().activity) {
+    <section>
+      <h2>Recent activity</h2>
+      @if (!r.recent_activity.length) {
+        <p class="muted">No recorded activity yet.</p>
+      } @else {
+        <div class="table-wrap"><table class="compact-table">
+          <tbody>
+            @for (a of r.recent_activity; track a.id) {
+              <tr>
+                <td class="nowrap faint">{{ fmtDate(a.created_at.slice(0, 10), false) }}</td>
+                <td>{{ a.verb }} {{ a.entity_type }} <b>{{ a.entity_label }}</b></td>
+              </tr>
+            }
+          </tbody>
+        </table></div>
+        <p class="faint">The {{ r.recent_activity.length }} most recent changes made by {{ name() }} in this project.</p>
+      }
+    </section>
+  }
+
+  @if (include().signoff) {
+    <section class="signoff keep">
+      <div><span>Team member</span><b>{{ r.member.user.name }}</b><i></i><span>Signature &amp; date</span></div>
+      <div><span>Reviewed by (project manager)</span><b>&nbsp;</b><i></i><span>Signature &amp; date</span></div>
+    </section>
+  }
+
+  <footer class="doc-foot faint">
+    {{ r.project.name }} · individual report for {{ r.member.user.name }} · generated {{ generatedAt(r.generated_at) }} by {{ r.generated_by.name }}
+  </footer>
+</article>

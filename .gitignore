@@ -1,0 +1,13 @@
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+backend/db.sqlite3
+backend/staticfiles/
+.env
+
+# Angular
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+.ui-port-backup/

@@ -17,18 +17,25 @@ from datetime import date, datetime
 
 from django.db import transaction
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from django.utils import timezone
+from openpyxl.formatting.rule import CellIsRule
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.properties import PageSetupProperties
 
 from notifications import service as alerts
 
 from . import activity
 from .models import Issue, Membership, Milestone, Project, Risk, Sprint, Task
+from .permissions import can_assign_tasks, get_membership
 
 MAX_ROWS = 5000
 MAX_BYTES = 5 * 1024 * 1024
-VALIDATION_ROWS = 500  # how far down the dropdowns reach
+HEADER_ROW = 4             # rows 1-3 hold the PMS banner
+FIRST_ROW = HEADER_ROW + 1
+VALIDATION_ROWS = 1000     # how far down dropdowns, checks and colours reach
+BLANK_ROWS = 60            # pre-formatted empty rows below the data, ready to fill in
 
 YES_NO = ["Yes", "No"]
 
@@ -40,81 +47,128 @@ class Col:
     width: int = 14
     kind: str = "text"        # text | int | date | bool | choice | ref
     choices: list = None      # labels shown in the dropdown (kind == choice)
-    source: str = None        # dropdown range on another sheet (kind == ref)
+    source: tuple = None      # (sheet, column letter) a dropdown draws from (kind == ref)
     required: bool = False
-    note: str = ""
+    note: str = ""            # tooltip shown when a cell in the column is selected
 
 
 def _labels(choices):
     return [label for _, label in choices]
 
 
+ID_NOTE = "Filled in by PMS. Leave blank for a new row; don't change it on existing rows."
+OWNER_NOTE = "Username of a project member — pick from the list (Team sheet)."
+
 SHEETS = {
     "Sprints": [
-        Col("ID", "id", 8, "int"),
-        Col("Name", "name", 14, required=True, note="e.g. S0, S1 …"),
-        Col("Order", "order", 8, "int"),
+        Col("ID", "id", 7, "int", note=ID_NOTE),
+        Col("Name", "name", 14, required=True, note="Short sprint name, e.g. S0, S1 …"),
+        Col("Order", "order", 8, "int", note="Position in the sprint list (0, 1, 2 …)."),
         Col("Start", "start_date", 13, "date"),
-        Col("End", "end_date", 13, "date"),
-        Col("Goal", "goal", 40),
+        Col("End", "end_date", 13, "date", note="Must be on or after Start."),
+        Col("Goal", "goal", 48),
     ],
     "Milestones": [
-        Col("ID", "id", 8, "int"),
-        Col("Name", "name", 30, required=True),
+        Col("ID", "id", 7, "int", note=ID_NOTE),
+        Col("Name", "name", 32, required=True),
         Col("Due date", "due_date", 13, "date"),
-        Col("Sprint", "sprint", 12, "ref", source="Sprints!$B$2:$B$%d" % VALIDATION_ROWS),
-        Col("Done", "is_done", 8, "bool", choices=YES_NO),
-        Col("Description", "description", 40),
+        Col("Sprint", "sprint", 12, "ref", source=("Sprints", "B"), note="Pick a sprint from the Sprints sheet."),
+        Col("Done", "is_done", 9, "bool", choices=YES_NO),
+        Col("Description", "description", 48),
     ],
     "Tasks": [
-        Col("ID", "id", 8, "int"),
-        Col("Code", "code", 10, note="e.g. FR-2.1"),
-        Col("Title", "title", 36, required=True),
+        Col("ID", "id", 7, "int", note=ID_NOTE),
+        Col("Code", "code", 10, note="Requirement / ticket id, e.g. FR-2.1. Tasks are matched by Code on import."),
+        Col("Title", "title", 38, required=True),
         Col("Description", "description", 36),
-        Col("Sprint", "sprint", 10, "ref", source="Sprints!$B$2:$B$%d" % VALIDATION_ROWS),
-        Col("Milestone", "milestone", 20, "ref", source="Milestones!$B$2:$B$%d" % VALIDATION_ROWS),
-        Col("Owner", "assignee", 14, "ref", source="Team!$A$2:$A$%d" % VALIDATION_ROWS, note="username"),
-        Col("SP", "story_points", 6, "int"),
+        Col("Sprint", "sprint", 10, "ref", source=("Sprints", "B"), note="Pick a sprint from the Sprints sheet."),
+        Col("Milestone", "milestone", 22, "ref", source=("Milestones", "B"),
+            note="Pick a milestone from the Milestones sheet."),
+        Col("Owner", "assignee", 14, "ref", source=("Team", "A"), note=OWNER_NOTE),
+        Col("SP", "story_points", 6, "int", note="Story points (whole number)."),
         Col("Status", "status", 13, "choice", choices=_labels(Task.Status.choices)),
-        Col("% Done", "percent_done", 8, "int"),
+        Col("% Done", "percent_done", 8, "int", note="0–100. 100 marks the task Done."),
         Col("Priority", "priority", 10, "choice", choices=_labels(Task.Priority.choices)),
         Col("Start", "start_date", 13, "date"),
         Col("Due", "due_date", 13, "date"),
     ],
     "Risks": [
-        Col("ID", "id", 8, "int"),
+        Col("ID", "id", 7, "int", note=ID_NOTE),
         Col("Title", "title", 36, required=True),
         Col("Description", "description", 36),
         Col("Probability", "probability", 12, "choice", choices=_labels(Risk.Level.choices)),
         Col("Impact", "impact", 10, "choice", choices=_labels(Risk.Level.choices)),
         Col("Status", "status", 12, "choice", choices=_labels(Risk.Status.choices)),
-        Col("Owner", "owner", 14, "ref", source="Team!$A$2:$A$%d" % VALIDATION_ROWS, note="username"),
-        Col("Mitigation", "mitigation", 36),
+        Col("Owner", "owner", 14, "ref", source=("Team", "A"), note=OWNER_NOTE),
+        Col("Mitigation", "mitigation", 40),
     ],
     "Issues": [
-        Col("ID", "id", 8, "int"),
+        Col("ID", "id", 7, "int", note=ID_NOTE),
         Col("Title", "title", 36, required=True),
         Col("Description", "description", 36),
-        Col("Severity", "severity", 10, "choice", choices=_labels(Issue.Severity.choices)),
+        Col("Severity", "severity", 11, "choice", choices=_labels(Issue.Severity.choices)),
         Col("Status", "status", 12, "choice", choices=_labels(Issue.Status.choices)),
-        Col("Owner", "owner", 14, "ref", source="Team!$A$2:$A$%d" % VALIDATION_ROWS, note="username"),
-        Col("Task", "task", 12, note="task Code"),
+        Col("Owner", "owner", 14, "ref", source=("Team", "A"), note=OWNER_NOTE),
+        Col("Task", "task", 12, note="Code of the related task (Tasks sheet)."),
     ],
 }
 
+SHEET_INTRO = {
+    "Sprints": "Time-boxed iterations. Tasks and milestones refer to sprints by Name.",
+    "Milestones": "Key deliverables. Set Done to Yes when reached.",
+    "Tasks": "The task tracker — same columns as the Tasks page in PMS.",
+    "Risks": "Risk register. Score = Probability × Impact.",
+    "Issues": "Problems that have already happened.",
+    "Team": "Project members — reference only. Invite people from the Team page in PMS.",
+}
+
 PROJECT_FIELDS = [
-    ("Name", "name", "Required"),
-    ("Code", "code", "Short key, e.g. PES"),
+    ("Name", "name", "Required."),
+    ("Code", "code", "Short key, e.g. PES."),
     ("Description", "description", ""),
-    ("Window start", "start_date", "Today or later for a new project; not after window end or release"),
-    ("Window end", "end_date", "Future date; not after the release date"),
-    ("Release date", "release_date", "Future date for a new project"),
+    ("Window start", "start_date", "Not after Window end or Release date. Past dates are fine."),
+    ("Window end", "end_date", "Not after the Release date."),
+    ("Release date", "release_date", ""),
 ]
 
-HEAD_FONT = Font(bold=True, color="FFFFFF")
-HEAD_FILL = PatternFill("solid", fgColor="2F5597")
-ID_FILL = PatternFill("solid", fgColor="7F7F7F")
-NOTE_FONT = Font(italic=True, color="7F7F7F")
+# ---- PMS look: the "water drop" theme (colours from the light tokens in frontend/src/styles.css)
+FONT = "Segoe UI"
+ACCENT, ACCENT_INK, ACCENT_SOFT = "0574B2", "045A8B", "DBF0FA"
+AQUA = "19B8CC"
+TEXT, TEXT_2, TEXT_3 = "0B2533", "34505F", "56717F"
+BG, SURFACE, SURFACE_2 = "EEF7FB", "FBFEFF", "E6F3F9"
+BORDER, BORDER_STRONG = "D2E6EF", "B3D2E0"
+# chip colours: (text, fill)
+CHIP = {
+    "good": ("07714F", "DDF5EC"),
+    "accent": (ACCENT_INK, ACCENT_SOFT),
+    "critical": ("AD2335", "FCE6E9"),
+    "serious": ("9A4A26", "FDEBE2"),
+    "warning": ("7D5200", "FEF2D3"),
+    "muted": (TEXT_2, SURFACE_2),
+}
+CHIP_FOR = {
+    "Done": "good", "Resolved": "good", "Yes": "good",
+    "In progress": "accent", "Monitoring": "accent",
+    "Blocked": "critical", "Critical": "critical",
+    "High": "serious",
+    "Medium": "warning", "Open": "warning",
+    "Not started": "muted", "Low": "muted", "Closed": "muted", "No": "muted",
+}
+
+
+def _fill(color):
+    return PatternFill("solid", fgColor=color)
+
+
+def _font(color=TEXT, size=10, bold=False, italic=False):
+    return Font(name=FONT, color=color, size=size, bold=bold, italic=italic)
+
+
+LINE = Side(style="thin", color=BORDER)
+ROW_BORDER = Border(bottom=LINE)
+INPUT_BORDER = Border(*(Side(style="thin", color=BORDER_STRONG),) * 4)
+HEAD_BORDER = Border(bottom=Side(style="medium", color=ACCENT))
 
 
 class WorkbookError(Exception):
@@ -140,48 +194,249 @@ def _display(obj, col):
     return value if value != "" else None
 
 
-def _header(ws, headers):
-    ws.append(headers)
+def _sheet_base(ws, title, project, width, intro=""):
+    """Gridlines off, PMS banner in rows 1-3 (pale water with an aqua water-line), ocean-blue tab."""
+    ws.sheet_view.showGridLines = False
+    ws.sheet_properties.tabColor = ACCENT
+    ws.sheet_view.zoomScale = 100
+    last = get_column_letter(width)
+    for r in (1, 2, 3):
+        for c in range(1, width + 1):
+            ws.cell(row=r, column=c).fill = _fill(BG)
+    ws.row_dimensions[1].height = 30
+    ws.row_dimensions[2].height = 18
+    ws.row_dimensions[3].height = 18
+    ws.merge_cells(f"A1:{last}1")
+    ws["A1"].value = f"💧 PMS   ·   {title}"
+    ws["A1"].font = _font(ACCENT, 15, bold=True)
+    ws["A1"].alignment = Alignment(vertical="center")
+    ws.merge_cells(f"A2:{last}2")
+    if project is not None:
+        who = f"{project.code} — {project.name}" if project.code else project.name
+        ws["A2"].value = f"{who}   ·   exported {timezone.localdate():%d %b %Y}"
+    else:
+        ws["A2"].value = "New project template"
+    ws["A2"].font = _font(TEXT, 10, bold=True)
+    ws.merge_cells(f"A3:{last}3")
+    ws["A3"].value = intro
+    ws["A3"].font = _font(TEXT_3, 9, italic=True)
+    for c in range(1, width + 1):
+        ws.cell(row=3, column=c).border = Border(bottom=Side(style="medium", color=AQUA))
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    ws.print_title_rows = f"{HEADER_ROW}:{HEADER_ROW}"
+
+
+def _header_row(ws, headers, id_first=False):
+    ws.row_dimensions[HEADER_ROW].height = 22
     for i, h in enumerate(headers, start=1):
-        c = ws.cell(row=1, column=i)
-        c.font = HEAD_FONT
-        c.fill = ID_FILL if h == "ID" else HEAD_FILL
+        c = ws.cell(row=HEADER_ROW, column=i, value=h)
+        muted = id_first and i == 1
+        c.font = _font(TEXT_3 if muted else ACCENT_INK, 10, bold=True)
+        c.fill = _fill(SURFACE_2 if muted else ACCENT_SOFT)
+        c.border = HEAD_BORDER
         c.alignment = Alignment(vertical="center")
-    ws.freeze_panes = "A2"
+    ws.freeze_panes = f"A{FIRST_ROW}"
 
 
-def build_workbook(project=None):
-    """Return .xlsx bytes. With no project, a blank template."""
-    wb = Workbook()
+def _style_rows(ws, cols, upto):
+    for r in range(FIRST_ROW, upto + 1):
+        zebra = (r - FIRST_ROW) % 2 == 1
+        for i, col in enumerate(cols, start=1):
+            c = ws.cell(row=r, column=i)
+            c.border = ROW_BORDER
+            c.fill = _fill(SURFACE_2 if zebra else "FFFFFF")
+            c.alignment = Alignment(vertical="top", wrap_text=col.width >= 30)
+            if col.attr == "id":
+                c.font = _font(TEXT_3, 9)
+                c.alignment = Alignment(horizontal="center", vertical="top")
+            else:
+                c.font = _font(TEXT, 10, bold=col.attr in ("title", "name"))
+            if col.kind == "date":
+                c.number_format = "yyyy-mm-dd"
+            elif col.kind in ("int", "choice", "bool"):
+                c.alignment = Alignment(horizontal="center", vertical="top")
 
-    info = wb.active
-    info.title = "Instructions"
-    info.column_dimensions["A"].width = 110
-    lines = [
-        "Project workbook",
-        "",
-        "1. Fill in the Project sheet, then add rows to Sprints, Milestones, Tasks, Risks and Issues.",
-        "2. Only the grey ID column should be left untouched: blank ID = new row, existing ID = update that row.",
-        "3. Dropdowns list the allowed values. Owner is a username from the Team sheet.",
-        "4. Dates: use real Excel dates or YYYY-MM-DD.",
-        "5. Import the file from the app: Projects → Import from Excel (new project), or the project's",
-        "   Team → Excel workbook → Import (update). You can re-import an edited copy as often as you like.",
-        "6. Removing a row from the sheet does not delete it from the project — delete it in the app instead.",
-        "7. Team members can't be added here: invite them from the Team page.",
+
+def _chips(ws, letter, choices):
+    """Colour cells like the app's status / priority chips."""
+    rng = f"{letter}{FIRST_ROW}:{letter}{VALIDATION_ROWS}"
+    for value in choices:
+        tone = CHIP_FOR.get(value)
+        if not tone:
+            continue
+        ink, bg = CHIP[tone]
+        ws.conditional_formatting.add(rng, CellIsRule(
+            operator="equal", formula=[f'"{value}"'],
+            font=Font(name=FONT, color=ink, bold=True), fill=_fill(bg),
+        ))
+
+
+def _validations(ws, cols):
+    for i, col in enumerate(cols, start=1):
+        letter = get_column_letter(i)
+        rng = f"{letter}{FIRST_ROW}:{letter}{VALIDATION_ROWS}"
+        dv = None
+        if col.choices:
+            dv = DataValidation(type="list", formula1='"%s"' % ",".join(col.choices), allow_blank=True)
+            dv.error, dv.errorTitle = f"Choose one of: {', '.join(col.choices)}.", col.header
+            dv.showErrorMessage = True
+            _chips(ws, letter, col.choices)
+        elif col.source:
+            sheet, src = col.source
+            dv = DataValidation(type="list", allow_blank=True,
+                                formula1=f"={sheet}!${src}${FIRST_ROW}:${src}${VALIDATION_ROWS}")
+            dv.showErrorMessage = False  # typing a new sprint / milestone name is fine
+        elif col.kind == "date":
+            dv = DataValidation(type="date", operator="greaterThan", formula1="DATE(2000,1,1)", allow_blank=True)
+            dv.error, dv.errorTitle = "Enter a date, e.g. 2026-12-31.", col.header
+            dv.showErrorMessage = True
+        elif col.kind == "int" and col.attr != "id":
+            hi = 100 if col.attr == "percent_done" else 100000
+            dv = DataValidation(type="whole", operator="between", formula1="0", formula2=str(hi), allow_blank=True)
+            dv.error, dv.errorTitle = f"Enter a whole number from 0 to {hi}.", col.header
+            dv.showErrorMessage = True
+        if dv is None and not col.note:
+            continue
+        if dv is None:
+            dv = DataValidation(allow_blank=True)  # tooltip only
+        note = col.note or ("Date, e.g. 2026-12-31." if col.kind == "date" else "")
+        if note or col.required:
+            dv.promptTitle = col.header + (" (required)" if col.required else "")
+            dv.prompt = note or "Required."
+            dv.showInputMessage = True
+        ws.add_data_validation(dv)
+        dv.add(rng)
+
+
+def _start_sheet(wb, project, team_count):
+    ws = wb.active
+    ws.title = "Start here"
+    ws.sheet_properties.tabColor = ACCENT_INK
+    _sheet_base(ws, "Project workbook", project, 3,
+                "Fill in this workbook and import it into PMS to create or update a project.")
+    ws.column_dimensions["A"].width = 5
+    ws.column_dimensions["B"].width = 30
+    ws.column_dimensions["C"].width = 90
+    steps = [
+        ("Project", "Name, code, description and the project's dates."),
+        ("Sprints", "One row per sprint. Tasks and milestones pick sprints by Name."),
+        ("Milestones", "Key deliverables with due dates."),
+        ("Tasks", "The task tracker: owner, story points, status, % done, priority, dates."),
+        ("Risks", "Risk register: probability, impact, status, owner, mitigation."),
+        ("Issues", "Problems found, linked to a task by its Code."),
+        ("Team", f"Members you can pick as owners ({team_count} now). Invite new people in PMS."),
     ]
-    for line in lines:
-        info.append([line])
-    info["A1"].font = Font(bold=True, size=14)
+    r = HEADER_ROW
+    ws.cell(row=r, column=2, value="Sheets").font = _font(TEXT, 12, bold=True)
+    for i, (sheet, what) in enumerate(steps, start=1):
+        r += 1
+        ws.cell(row=r, column=1, value=i).font = _font(ACCENT, 10, bold=True)
+        link = ws.cell(row=r, column=2, value=sheet)
+        link.hyperlink = f"#'{sheet}'!A1"
+        link.font = Font(name=FONT, color=ACCENT_INK, bold=True, underline="single")
+        ws.cell(row=r, column=3, value=what).font = _font(TEXT_2)
+        for c in (1, 2, 3):
+            ws.cell(row=r, column=c).border = ROW_BORDER
 
+    r += 2
+    ws.cell(row=r, column=2, value="How it works").font = _font(TEXT, 12, bold=True)
+    rules = [
+        "Blank ID = a new row.  A row with an ID updates that record — don't change IDs.",
+        "Pick values from the dropdowns; hover a column header cell to see what it expects.  * = required.",
+        "Import: PMS → Projects → Import from Excel (new project), or the project's Team page → Import updates.",
+        "Re-import an edited copy as often as you like — nothing is duplicated.",
+        "If anything is wrong, nothing is imported and PMS lists each problem with its sheet and row.",
+        "Deleting a row here doesn't delete it in PMS — delete it in the app instead.",
+    ]
+    for rule in rules:
+        r += 1
+        ws.cell(row=r, column=1, value="•").font = _font(ACCENT, 10, bold=True)
+        ws.cell(row=r, column=1).alignment = Alignment(horizontal="right")
+        ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=3)
+        ws.cell(row=r, column=2, value=rule).font = _font(TEXT_2)
+
+    r += 2
+    ws.cell(row=r, column=2, value="Status colours").font = _font(TEXT, 12, bold=True)
+    for value, meaning in [("Not started", "not begun"), ("In progress", "being worked on"),
+                           ("Blocked", "needs attention"), ("Done", "complete")]:
+        r += 1
+        ink, bg = CHIP[CHIP_FOR[value]]
+        chip = ws.cell(row=r, column=2, value=value)
+        chip.font, chip.fill = Font(name=FONT, color=ink, bold=True), _fill(bg)
+        chip.alignment = Alignment(horizontal="center")
+        ws.cell(row=r, column=3, value=meaning).font = _font(TEXT_3)
+
+
+def _project_sheet(wb, project):
     ws = wb.create_sheet("Project")
-    _header(ws, ["Field", "Value", "Notes"])
-    for label, attr, note in PROJECT_FIELDS:
-        ws.append([label, getattr(project, attr) or None if project else None, note])
-        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
-        ws.cell(row=ws.max_row, column=3).font = NOTE_FONT
-    ws.column_dimensions["A"].width = 16
-    ws.column_dimensions["B"].width = 50
-    ws.column_dimensions["C"].width = 60
+    _sheet_base(ws, "Project", project, 3, "Project details. Dates may be in the past; start ≤ end ≤ release.")
+    ws.column_dimensions["A"].width = 18
+    ws.column_dimensions["B"].width = 46
+    ws.column_dimensions["C"].width = 62
+    _header_row(ws, ["Field", "Value", "Rules"])
+    for r, (label, attr, note) in enumerate(PROJECT_FIELDS, start=FIRST_ROW):
+        ws.row_dimensions[r].height = 20 if attr != "description" else 48
+        a = ws.cell(row=r, column=1, value=label + (" *" if attr == "name" else ""))
+        a.font, a.alignment = _font(TEXT, 10, bold=True), Alignment(vertical="top")
+        v = ws.cell(row=r, column=2, value=(getattr(project, attr) or None) if project else None)
+        v.font, v.border, v.fill = _font(TEXT, 10, bold=attr == "name"), INPUT_BORDER, _fill("FFFFFF")
+        v.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        if attr.endswith("_date"):
+            v.number_format = "yyyy-mm-dd"
+            dv = DataValidation(type="date", operator="greaterThan", formula1="DATE(2000,1,1)", allow_blank=True)
+            dv.error, dv.errorTitle, dv.showErrorMessage = "Enter a date, e.g. 2026-12-31.", label, True
+            dv.promptTitle, dv.prompt, dv.showInputMessage = label, note, True
+            ws.add_data_validation(dv)
+            dv.add(v.coordinate)
+        n = ws.cell(row=r, column=3, value=note)
+        n.font, n.alignment = _font(TEXT_3, 9, italic=True), Alignment(vertical="top", wrap_text=True)
+
+    # Live overview, like the dashboard's KPI tiles. Recalculates as the other sheets are edited.
+    r = FIRST_ROW + len(PROJECT_FIELDS) + 1
+    ws.cell(row=r, column=1, value="Overview").font = _font(TEXT, 12, bold=True)
+    ws.cell(row=r, column=3, value="Calculated from the other sheets.").font = _font(TEXT_3, 9, italic=True)
+
+    def col(sheet, attr):
+        letter = get_column_letter(next(i for i, c in enumerate(SHEETS[sheet], 1) if c.attr == attr))
+        return f"{sheet}!${letter}${FIRST_ROW}:${letter}${VALIDATION_ROWS}"
+
+    sp, status = col("Tasks", "story_points"), col("Tasks", "status")
+    kpis = [
+        ("Tasks", f"=COUNTA({col('Tasks', 'title')})", "0"),
+        ("Story points", f"=SUM({sp})", "0"),
+        ("SP done", f'=SUMIF({status},"Done",{sp})', "0"),
+        ("Progress", f"=IF(SUM({sp})=0,0,SUMIF({status},\"Done\",{sp})/SUM({sp}))", "0.0%"),
+        ("Blocked tasks", f'=COUNTIF({status},"Blocked")', "0"),
+        ("Open risks", f'=COUNTIF({col("Risks", "status")},"Open")+COUNTIF({col("Risks", "status")},"Monitoring")', "0"),
+        ("Open issues", f'=COUNTIF({col("Issues", "status")},"Open")+COUNTIF({col("Issues", "status")},"In progress")',
+         "0"),
+    ]
+    for label, formula, fmt in kpis:
+        r += 1
+        ws.row_dimensions[r].height = 20
+        a = ws.cell(row=r, column=1, value=label)
+        a.font, a.fill, a.border = _font(TEXT_2), _fill(SURFACE), ROW_BORDER
+        b = ws.cell(row=r, column=2, value=formula)
+        b.font, b.fill, b.border, b.number_format = _font(ACCENT_INK, 12, bold=True), _fill(SURFACE), ROW_BORDER, fmt
+        b.alignment = Alignment(horizontal="left")
+        ws.cell(row=r, column=3).fill = _fill(SURFACE)
+        ws.cell(row=r, column=3).border = ROW_BORDER
+
+
+def build_workbook(project=None, show_emails=False):
+    """Return .xlsx bytes styled like PMS. With no project, a blank template.
+
+    The Team sheet lists emails only with show_emails (a manager's download)."""
+    wb = Workbook()
+    wb.properties.title = f"PMS — {project.name}" if project else "PMS — project template"
+    wb.properties.creator = "PMS"
+
+    members = list(Membership.objects.filter(project=project).select_related("user")) if project else []
+    _start_sheet(wb, project, len(members))
+    _project_sheet(wb, project)
 
     querysets = {}
     if project is not None:
@@ -196,38 +451,39 @@ def build_workbook(project=None):
 
     for name, cols in SHEETS.items():
         ws = wb.create_sheet(name)
-        _header(ws, [c.header for c in cols])
+        _sheet_base(ws, name, project, len(cols), SHEET_INTRO[name] + "   * = required")
         for i, col in enumerate(cols, start=1):
-            letter = get_column_letter(i)
-            ws.column_dimensions[letter].width = col.width
-            rng = f"{letter}2:{letter}{VALIDATION_ROWS}"
-            if col.choices:
-                dv = DataValidation(type="list", formula1='"%s"' % ",".join(col.choices), allow_blank=True)
-            elif col.source:
-                dv = DataValidation(type="list", formula1=f"={col.source}", allow_blank=True)
-                dv.showErrorMessage = False  # a new sprint/milestone name typed here is fine
-            else:
-                continue
-            ws.add_data_validation(dv)
-            dv.add(rng)
-        for obj in querysets.get(name, []):
-            ws.append([_display(obj, c) for c in cols])
-            for i, col in enumerate(cols, start=1):
-                if col.kind == "date":
-                    ws.cell(row=ws.max_row, column=i).number_format = "yyyy-mm-dd"
+            ws.column_dimensions[get_column_letter(i)].width = col.width
+        _header_row(ws, [c.header + (" *" if c.required else "") for c in cols], id_first=True)
+        rows = [[_display(obj, c) for c in cols] for obj in querysets.get(name, [])]
+        for r, values in enumerate(rows, start=FIRST_ROW):
+            for i, v in enumerate(values, start=1):
+                ws.cell(row=r, column=i, value=v)
+        last = FIRST_ROW + len(rows) + BLANK_ROWS - 1
+        _style_rows(ws, cols, last)
+        _validations(ws, cols)
+        ws.auto_filter.ref = f"A{HEADER_ROW}:{get_column_letter(len(cols))}{last}"
+        ws.print_area = f"A1:{get_column_letter(len(cols))}{max(FIRST_ROW, FIRST_ROW + len(rows) - 1)}"
 
     team = wb.create_sheet("Team")
-    _header(team, ["Username", "Name", "Email", "Role"])
-    for w, letter in zip([16, 24, 30, 16], "ABCD"):
+    team.sheet_properties.tabColor = TEXT_3
+    _sheet_base(team, "Team", project, 4, SHEET_INTRO["Team"])
+    for w, letter in zip([18, 26, 32, 18], "ABCD"):
         team.column_dimensions[letter].width = w
-    if project is not None:
-        for m in Membership.objects.filter(project=project).select_related("user"):
-            team.append([m.user.username, m.user.get_full_name() or m.user.username, m.user.email,
-                         m.get_role_display()])
-    team.append([])
-    team.append(["Reference only — invite people from the Team page in the app."])
-    team.cell(row=team.max_row, column=1).font = NOTE_FONT
+    _header_row(team, ["Username", "Name", "Email", "Role"])
+    for r, m in enumerate(members, start=FIRST_ROW):
+        email = m.user.email if show_emails else ""
+        values = [m.user.username, m.user.get_full_name() or m.user.username, email, m.get_role_display()]
+        for i, v in enumerate(values, start=1):
+            c = team.cell(row=r, column=i, value=v)
+            c.font, c.border = _font(TEXT, 10, bold=i == 1), ROW_BORDER
+        role = team.cell(row=r, column=4)
+        role.font, role.fill = _font(ACCENT_INK, 10, bold=True), _fill(ACCENT_SOFT)
+    if not members:
+        team.cell(row=FIRST_ROW, column=1, value="You'll be the owner. Invite teammates from PMS after importing.") \
+            .font = _font(TEXT_3, 9, italic=True)
 
+    wb.active = 0
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -236,7 +492,7 @@ def build_workbook(project=None):
 # ---------------------------------------------------------------- import
 
 def _norm(s):
-    return re.sub(r"[\s_\-.%]", "", str(s or "").strip().lower())
+    return re.sub(r"[\s_\-.%*]", "", str(s or "").strip().lower())
 
 
 def _text(v):
@@ -309,18 +565,26 @@ def _rows(wb, name, cols, reader):
     if name not in wb.sheetnames:
         return
     ws = wb[name]
-    it = ws.iter_rows(values_only=True)
-    header = next(it, None)
-    if header is None:
-        return
     by_header = {_norm(c.header): c for c in cols}
-    index = {}
-    for i, h in enumerate(header):
-        col = by_header.get(_norm(h))
-        if col and col.attr not in index:
-            index[col.attr] = i
-    for n, row in enumerate(it, start=2):
-        if n > MAX_ROWS + 1:
+    it = enumerate(ws.iter_rows(values_only=True), start=1)
+    # The header is the first row (within the top 10) naming at least two known columns;
+    # rows above it are the PMS banner. Older files have it on row 1.
+    index, start = {}, None
+    for n, row in it:
+        found = {}
+        for i, h in enumerate(row):
+            col = by_header.get(_norm(h)) if h is not None else None
+            if col and col.attr not in found:
+                found[col.attr] = i
+        if len(found) >= 2:
+            index, start = found, n
+            break
+        if n >= 10:
+            break
+    if start is None:
+        return
+    for n, row in it:
+        if n > start + MAX_ROWS:
             reader.errors.append(f"{name}: more than {MAX_ROWS} rows.")
             return
         values = {attr: (row[i] if i < len(row) else None) for attr, i in index.items()}
@@ -381,7 +645,7 @@ def import_workbook(upload, user, project=None):
         raise WorkbookError(["Project sheet: Name is required."])
     if not creating and not data.get("name"):
         data.pop("name")  # keep the current name rather than blanking it
-    ser = ProjectSerializer(project, data=data, partial=not creating)
+    ser = ProjectSerializer(project, data=data, partial=not creating, context={"imported": True})
     if not ser.is_valid():
         for field, msgs in ser.errors.items():
             reader.errors.append(f"Project sheet, {field.replace('_', ' ')}: {' '.join(str(m) for m in msgs)}")
@@ -494,7 +758,9 @@ def import_workbook(upload, user, project=None):
                 summary["milestones"]["created"] += 1
             return milestones[name.lower()]
 
-        # Tasks
+        # Tasks. Only owners assign them: for anyone else the Owner column is left as it is in PMS.
+        can_assign = creating or can_assign_tasks(get_membership(project, user))
+        not_assigned = 0
         tasks_by_code = {t.code.strip().lower(): t for t in project.tasks.exclude(code="")}
         task_alerts = []
         for n, row in _rows(wb, "Tasks", SHEETS["Tasks"], reader):
@@ -520,6 +786,10 @@ def import_workbook(upload, user, project=None):
                 "start_date": reader.date(row.get("start_date"), w("start_date")),
                 "due_date": reader.date(row.get("due_date"), w("due_date")),
             }
+            if not can_assign:
+                wanted = values.pop("assignee")
+                if _text(row.get("assignee")) and wanted != (obj.assignee if obj else None):
+                    not_assigned += 1
             before = {"assignee_id": obj.assignee_id, "status": obj.status} if obj else None
             if obj is None:
                 values["created_by"] = user
@@ -527,6 +797,9 @@ def import_workbook(upload, user, project=None):
             task_alerts.append((obj, before))
             if code:
                 tasks_by_code[code.lower()] = obj
+        if not_assigned:
+            reader.warnings.insert(0, f"Only the project owner can assign tasks, so the Owner column on the Tasks "
+                                      f"sheet was not applied ({not_assigned} task{'s' if not_assigned != 1 else ''}).")
 
         # Risks
         for n, row in _rows(wb, "Risks", SHEETS["Risks"], reader):

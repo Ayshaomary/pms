@@ -1,0 +1,20 @@
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.issue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.issue {
+  display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-bottom: 1px solid var(--border);
+  cursor: pointer; border-radius: 6px; flex-wrap: wrap;
+}
+.issue:hover { background: var(--surface-2); }
+.issue:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.issue[data-severity='critical'] { box-shadow: inset 3px 0 0 var(--critical); }
+.issue[data-severity='high'] { box-shadow: inset 3px 0 0 var(--serious); }
+.issue.inactive { opacity: 0.6; }
+.issue.inactive .title { text-decoration: line-through; }
+.body { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 2px; }
+.title { font-weight: 600; overflow-wrap: anywhere; }
+.meta app-icon { vertical-align: -2px; }
+.chip.sev { width: 92px; flex: none; justify-content: center; }
+.status-pill { width: auto; min-height: 28px; padding: 2px 8px; font-size: 13px; font-weight: 600; border-radius: 999px; }
+.status-pill[data-status='in_progress'] { color: var(--accent-ink); border-color: var(--accent); background: var(--accent-soft); }
+.status-pill[data-status='resolved'], .status-pill[data-status='closed'] { color: var(--good-ink); border-color: var(--good); }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

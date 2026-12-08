@@ -8,7 +8,7 @@ from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
@@ -17,11 +17,15 @@ from accounts.serializers import UserBriefSerializer
 from notifications import service as alerts
 
 from . import activity
-from .dashboard import build_dashboard
+from .dashboard import build_dashboard, build_member_summary
+from .distribution import import_distribution, sniff
 from .importer import import_tasks
 from .workbook import WorkbookError, build_workbook, import_workbook
 from .models import Activity, Comment, Invitation, Issue, Membership, Milestone, Project, Risk, Sprint, Task
-from .permissions import DEVELOPER, MANAGER, OWNER, VIEWER, get_membership, get_project_for_user, require_rank
+from .permissions import (
+    ASSIGN_DENIED, DEVELOPER, MANAGER, OWNER, VIEWER, can_assign_tasks, get_membership, get_project_for_user,
+    require_rank,
+)
 from .serializers import (
     ActivitySerializer, CommentSerializer, InvitationSerializer, IssueSerializer, MembershipSerializer,
     MilestoneSerializer, MyInvitationSerializer, ProjectSerializer, RiskSerializer, SprintSerializer, TaskSerializer,
@@ -31,12 +35,23 @@ from .serializers import (
 TASK_ORDER = ["sprint__order", "sprint__start_date", "id"]  # within a sprint: sheet/creation order
 
 
+def _id_param(request, name):
+    """An integer id from the query string, or 400 (rather than a server error) if it isn't one."""
+    value = request.query_params.get(name)
+    if value is None or value == "":
+        return None
+    if not value.isdigit():
+        raise ValidationError({name: "Must be a number."})
+    return int(value)
+
+
 def _int_subquery(qs, field):
     return Coalesce(Subquery(qs.values(field)[:1], output_field=IntegerField()), Value(0))
 
 
 class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer
+    throttle_scope = None  # set per action below
 
     def get_queryset(self):
         user = self.request.user
@@ -55,6 +70,15 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     def _require(self, project, rank):
         require_rank(get_membership(project, self.request.user), rank)
+
+    def update(self, request, *args, **kwargs):
+        # Refuse before validating, so non-managers learn nothing from validation errors.
+        self._require(self.get_object(), MANAGER)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        self._require(self.get_object(), OWNER)
+        return super().destroy(request, *args, **kwargs)
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -85,11 +109,16 @@ class ProjectViewSet(viewsets.ModelViewSet):
         return resp
 
     def _import_response(self, request, project=None):
+        """Import whichever file was attached: a PMS workbook (.xlsx) or a task distribution (.docx)."""
         upload = request.FILES.get("file")
         if upload is None:
-            raise ValidationError({"file": "Attach an Excel (.xlsx) file."})
+            raise ValidationError({"file": "Attach an Excel workbook (.xlsx) or a Word task distribution (.docx)."})
+        importer = {"xlsx": import_workbook, "docx": import_distribution}.get(sniff(upload))
         try:
-            project, result = import_workbook(upload, request.user, project)
+            if importer is None:
+                raise WorkbookError(["This isn't an Excel workbook (.xlsx) or a Word document (.docx). "
+                                     "Save older .xls / .doc files in the newer format first."])
+            project, result = importer(upload, request.user, project)
         except WorkbookError as e:
             return Response({"detail": "Nothing was imported. Fix these problems and try again.", "errors": e.errors},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -102,18 +131,23 @@ class ProjectViewSet(viewsets.ModelViewSet):
         """Blank workbook to fill in and import as a new project."""
         return self._xlsx_response(build_workbook(), "project_template.xlsx")
 
-    @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser, FormParser])
+    @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser, FormParser],
+            throttle_scope="import")
     def import_new(self, request):
-        """Create a project from a filled-in workbook. The importer becomes its owner."""
+        """Create a project from a filled-in workbook or a task distribution. The importer becomes its owner."""
         return self._import_response(request)
 
-    @action(detail=True, methods=["get", "post"], parser_classes=[MultiPartParser, FormParser])
+    @action(detail=True, methods=["get", "post"], parser_classes=[MultiPartParser, FormParser],
+            throttle_scope="import")
     def workbook(self, request, pk=None):
-        """GET: the project as a workbook (any member). POST: update the project from one (managers)."""
+        """GET: the project as a workbook (any member; team emails only for managers).
+        POST: update the project from a workbook or a task distribution document (managers)."""
         project = self.get_object()
         if request.method == "GET":
             name = (project.code or f"project-{project.id}").replace(" ", "_")
-            return self._xlsx_response(build_workbook(project), f"{name}_workbook.xlsx")
+            membership = get_membership(project, request.user)
+            data = build_workbook(project, show_emails=membership is not None and membership.rank >= MANAGER)
+            return self._xlsx_response(data, f"{name}_workbook.xlsx")
         require_rank(get_membership(project, request.user), MANAGER, "Only project managers can import a workbook.")
         return self._import_response(request, project)
 
@@ -138,9 +172,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
     def report(self, request, pk=None):
         """Everything needed for the printable status report. Owners only."""
         project = self.get_object()
-        require_rank(get_membership(project, request.user), OWNER, "Only project owners can generate the report.")
+        membership = get_membership(project, request.user)
+        require_rank(membership, OWNER, "Only project owners can generate the report.")
 
-        ctx = {"request": request, "project": project}
+        ctx = {"request": request, "project": project, "membership": membership}
         tasks = (
             Task.objects.filter(project=project)
             .select_related("assignee", "sprint", "milestone")
@@ -168,25 +203,75 @@ class ProjectViewSet(viewsets.ModelViewSet):
             "members": MembershipSerializer(members, many=True, context=ctx).data,
         })
 
+    @action(detail=True, methods=["get"], url_path=r"report/member/(?P<user_id>\d+)")
+    def member_report(self, request, pk=None, user_id=None):
+        """One member's individual report. Owners can generate anyone's; every member can generate their own."""
+        project = self.get_object()  # 404 unless the requester is a member
+        viewer = get_membership(project, request.user)
+        if int(user_id) != request.user.id:
+            require_rank(viewer, OWNER, "Only project owners can generate another member's report.")
+        member = Membership.objects.filter(project=project, user_id=user_id).select_related("user").first()
+        if member is None:
+            raise NotFound("That person isn't a member of this project.")
+
+        ctx = {"request": request, "project": project, "membership": viewer}
+        user = member.user
+        tasks = (
+            Task.objects.filter(project=project, assignee=user)
+            .select_related("assignee", "sprint", "milestone")
+            .annotate(comment_count=Count("comments"))
+            .order_by(*TASK_ORDER)
+        )
+        risks = sorted(Risk.objects.filter(project=project, owner=user, status__in=Risk.OPEN_STATUSES)
+                       .select_related("owner"), key=lambda r: (-r.score, r.id))
+        issues = (Issue.objects.filter(project=project, owner=user, status__in=Issue.OPEN_STATUSES)
+                  .select_related("owner", "reported_by", "task"))
+        recent = Activity.objects.filter(project=project, actor=user).select_related("actor")[:15]
+        label = user.get_full_name() or user.username
+        activity.log(project, request.user, "generated", entity_type="report", label=f"Individual report: {label}")
+        return Response({
+            "generated_at": timezone.now(),
+            "generated_by": UserBriefSerializer(request.user).data,
+            "project": {"id": project.id, "name": project.name, "code": project.code,
+                        "start_date": project.start_date, "end_date": project.end_date,
+                        "release_date": project.release_date},
+            "member": MembershipSerializer(member, context=ctx).data,
+            "summary": build_member_summary(project, user),
+            "tasks": TaskSerializer(tasks, many=True, context=ctx).data,
+            "open_risks": RiskSerializer(risks, many=True, context=ctx).data,
+            "open_issues": IssueSerializer(issues, many=True, context=ctx).data,
+            "comments": Comment.objects.filter(task__project=project, author=user).count(),
+            "recent_activity": ActivitySerializer(recent, many=True).data,
+        })
+
 
 class ProjectScopedViewSet(viewsets.ModelViewSet):
-    """Base for /api/projects/<project_pk>/<resource>/ endpoints."""
+    """Base for /api/projects/<project_pk>/<resource>/ endpoints.
 
+    Non-members get 404 (the project's existence isn't revealed). Members need read_rank to
+    read, write_rank to create / update and delete_rank to delete.
+    """
+
+    read_rank = VIEWER
     write_rank = DEVELOPER   # create / update
     delete_rank = MANAGER
     tracked_fields: list[str] = []
+    throttle_scope = None
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         self.project = get_project_for_user(kwargs["project_pk"], request.user)
         self.membership = get_membership(self.project, request.user)
-        if request.method not in SAFE_METHODS:
+        if request.method in SAFE_METHODS:
+            require_rank(self.membership, self.read_rank)
+        else:
             require_rank(self.membership, self.delete_rank if request.method == "DELETE" else self.write_rank)
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
         if hasattr(self, "project"):
             ctx["project"] = self.project
+            ctx["membership"] = self.membership
         return ctx
 
     def create_kwargs(self):
@@ -255,9 +340,9 @@ class TaskViewSet(ProjectScopedViewSet):
             .annotate(comment_count=Count("comments"))
             .order_by(*TASK_ORDER)  # Meta.ordering is skipped on aggregate queries
         )
-        p = self.request.query_params
+        p, r = self.request.query_params, self.request
         if p.get("sprint"):
-            qs = qs.filter(sprint__isnull=True) if p["sprint"] == "none" else qs.filter(sprint_id=p["sprint"])
+            qs = qs.filter(sprint__isnull=True) if p["sprint"] == "none" else qs.filter(sprint_id=_id_param(r, "sprint"))
         if p.get("assignee"):
             a = p["assignee"]
             if a == "me":
@@ -265,11 +350,11 @@ class TaskViewSet(ProjectScopedViewSet):
             elif a == "none":
                 qs = qs.filter(assignee__isnull=True)
             else:
-                qs = qs.filter(assignee_id=a)
+                qs = qs.filter(assignee_id=_id_param(r, "assignee"))
         if p.get("status"):
             qs = qs.filter(status__in=p["status"].split(","))
         if p.get("milestone"):
-            qs = qs.filter(milestone_id=p["milestone"])
+            qs = qs.filter(milestone_id=_id_param(r, "milestone"))
         if p.get("search"):
             s = p["search"]
             qs = qs.filter(Q(title__icontains=s) | Q(code__icontains=s) | Q(description__icontains=s))
@@ -278,11 +363,21 @@ class TaskViewSet(ProjectScopedViewSet):
     def create_kwargs(self):
         return {"created_by": self.request.user}
 
+    def _check_assignment(self, serializer):
+        """Only owners may set or change a task's owner. Re-sending the current value is fine."""
+        if "assignee" not in serializer.validated_data or can_assign_tasks(self.membership):
+            return
+        current = serializer.instance.assignee if serializer.instance is not None else None
+        if serializer.validated_data["assignee"] != current:
+            raise PermissionDenied(ASSIGN_DENIED)
+
     def perform_create(self, serializer):
+        self._check_assignment(serializer)
         super().perform_create(serializer)
         alerts.on_task_created(serializer.instance, self.request.user)
 
     def perform_update(self, serializer):
+        self._check_assignment(serializer)
         before = {"assignee_id": serializer.instance.assignee_id, "status": serializer.instance.status}
         super().perform_update(serializer)
         alerts.on_task_updated(serializer.instance, before, self.request.user)
@@ -305,7 +400,7 @@ class TaskViewSet(ProjectScopedViewSet):
         resp["Content-Disposition"] = f'attachment; filename="{name}_tasks.csv"'
         return resp
 
-    @action(detail=False, methods=["post"], url_path="import")
+    @action(detail=False, methods=["post"], url_path="import", throttle_scope="import")
     def import_csv(self, request, project_pk=None):
         require_rank(self.membership, MANAGER, "Only project managers can import tasks.")
         upload = request.FILES.get("file")
@@ -315,7 +410,7 @@ class TaskViewSet(ProjectScopedViewSet):
             text = upload.read().decode("utf-8-sig")
         except UnicodeDecodeError:
             raise ValidationError({"file": "File must be UTF-8 encoded CSV."})
-        result = import_tasks(self.project, text, request.user)
+        result = import_tasks(self.project, text, request.user, can_assign=can_assign_tasks(self.membership))
         if result["created"] or result["updated"]:
             activity.log(
                 self.project, request.user, "imported", entity_type="task",
@@ -331,8 +426,8 @@ class CommentViewSet(ProjectScopedViewSet):
 
     def get_queryset(self):
         qs = Comment.objects.filter(task__project=self.project).select_related("author")
-        task = self.request.query_params.get("task")
-        if task:
+        task = _id_param(self.request, "task")
+        if task is not None:
             qs = qs.filter(task_id=task)
         return qs
 
@@ -422,11 +517,13 @@ def _user_label(user):
 
 
 class InvitationViewSet(ProjectScopedViewSet):
-    """Pending invitations of a project. Managers invite people and can withdraw invitations."""
+    """Pending invitations of a project. Only managers see, send and withdraw them."""
 
     serializer_class = InvitationSerializer
+    read_rank = MANAGER      # invitees' emails are not for every member
     write_rank = MANAGER
     delete_rank = MANAGER
+    throttle_scope = "invite"
     http_method_names = ["get", "post", "delete", "head", "options"]
 
     def get_queryset(self):

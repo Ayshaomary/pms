@@ -1,0 +1,267 @@
+@if (data(); as d) {
+  <div class="stack">
+    <div class="row wrap faint">
+      @if (d.window; as w) {
+        <span class="timebox">
+          @if (d.today < w.start) {
+            <span>Starts in <b>{{ daysUntil(d.today, w.start) | plural: 'day' }}</b></span>
+          } @else if (d.today > w.end) {
+            <span><b>Window closed</b> on {{ fmtDate(w.end) }}</span>
+          } @else {
+            <span class="bar time" role="progressbar" aria-label="Time elapsed in the project window"
+                  [attr.aria-valuenow]="w.days_elapsed" aria-valuemin="0" [attr.aria-valuemax]="w.days_total">
+              <i [style.width.%]="(100 * w.days_elapsed) / (w.days_total || 1)"></i>
+            </span>
+            <span><b>Day {{ w.days_elapsed }}</b> of {{ w.days_total }} · {{ w.days_left | plural: 'day' }} left</span>
+          }
+        </span>
+      }
+      <span class="spacer"></span>
+      @if (updatedAt(); as u) { <span>Live · refreshed {{ timeAgo(u) }}</span> }
+      <button class="btn ghost sm" (click)="load()" title="Refresh now"><app-icon name="refresh" [size]="14" /> Refresh</button>
+      @if (ctx.isOwner()) { <a class="btn sm" routerLink="../report"><app-icon name="printer" [size]="14" /> Print report</a> }
+    </div>
+
+    <!-- MY WORK -->
+    @if (myTasks().length) {
+      <section class="card my-work">
+        <div class="card-head">
+          <app-icon name="user" />
+          <h2>My work</h2>
+          <span class="faint num">{{ myTasks().length }} open · {{ mySp() }} SP</span>
+          <span class="spacer"></span>
+          <a class="btn ghost sm" routerLink="../tasks" [queryParams]="{ quick: 'mine' }">All my tasks</a>
+        </div>
+        <ul class="my-list">
+          @for (t of myTasks().slice(0, 5); track t.id) {
+            <li>
+              <span class="code">{{ t.code }}</span>
+              <a class="title" routerLink="../tasks" [queryParams]="{ quick: 'mine', search: t.code || t.title }">{{ t.title }}</a>
+              <span class="faint nowrap" [class.overdue]="isOverdue(t)">
+                @if (t.due_date) { <app-icon name="calendar" [size]="12" /> {{ fmtDate(t.due_date, false) }} }
+              </span>
+              <span class="faint num nowrap">{{ t.story_points }} SP</span>
+              @if (ctx.canEdit()) {
+                <select class="status-pill" [attr.data-status]="t.status" [ngModel]="t.status"
+                        (ngModelChange)="setMyStatus(t, $event)" [attr.aria-label]="'Status of ' + t.title">
+                  @for (s of statuses; track s.value) { <option [value]="s.value">{{ s.label }}</option> }
+                </select>
+              }
+            </li>
+          }
+        </ul>
+        @if (myTasks().length > 5) { <p class="faint" style="margin: 8px 0 0">+ {{ myTasks().length - 5 }} more</p> }
+      </section>
+    }
+
+    <!-- KEY FIGURES -->
+    <section class="card">
+      <div class="section-label">Key figures</div>
+      <div class="tiles">
+        <div class="tile"><span>Total story points</span><b class="num">{{ d.key_figures.total_sp }}</b></div>
+        <div class="tile"><span>Tasks</span><b class="num">{{ d.key_figures.tasks }}</b></div>
+        <div class="tile"><span>Developers</span><b class="num">{{ d.key_figures.developers }}</b></div>
+        <div class="tile"><span>Sprints</span><b class="num">{{ d.key_figures.sprints_label }}</b></div>
+        <div class="tile"><span>Release date</span><b>{{ fmtDate(d.key_figures.release_date) }}</b></div>
+      </div>
+    </section>
+
+    <!-- LIVE PROGRESS -->
+    <section class="card">
+      <div class="section-label">Live progress</div>
+      <div class="progress-grid">
+        <div class="hero">
+          <div class="hero-num num">{{ d.live_progress.percent_complete }}%</div>
+          <div class="muted">complete by story points</div>
+          <div class="bar big"><i [style.width.%]="d.live_progress.percent_complete"></i></div>
+          <div class="faint num">
+            {{ d.live_progress.sp_done }} of {{ d.key_figures.total_sp }} SP done ·
+            {{ d.live_progress.earned_sp }} SP earned incl. partial % done ({{ d.live_progress.percent_earned }}%)
+          </div>
+        </div>
+        <div class="side">
+          <div class="status-head"><span class="faint">Tasks by status</span><span class="faint num">{{ d.key_figures.tasks | plural: 'task' }}</span></div>
+          <div class="stack-bar" role="img" [attr.aria-label]="statusSummary(d)">
+            @for (seg of statusSegments(d); track seg.key) {
+              @if (seg.count) { <i [attr.data-status]="seg.key" [style.flex-grow]="seg.count" [title]="seg.label + ': ' + seg.count"></i> }
+            }
+          </div>
+          <div class="legend">
+            @for (seg of statusSegments(d); track seg.key) {
+              <a routerLink="../tasks" [queryParams]="{ status: seg.key }" class="legend-item">
+                <i [attr.data-status]="seg.key"></i>{{ seg.label }} <b class="num">{{ seg.count }}</b>
+              </a>
+            }
+          </div>
+        <div class="tiles small">
+          <a class="tile" routerLink="../risks"><span><app-icon name="alert" [size]="13" /> Open risks</span><b class="num">{{ d.live_progress.open_risks }}</b></a>
+          <a class="tile" routerLink="../issues"><span><app-icon name="bug" [size]="13" /> Open issues</span><b class="num">{{ d.live_progress.open_issues }}</b></a>
+          <div class="tile">
+            <span><app-icon name="clock" [size]="13" /> Overdue tasks</span>
+            <b class="num" [class.bad]="d.live_progress.overdue_tasks > 0">{{ d.live_progress.overdue_tasks }}</b>
+          </div>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="grid cols-2">
+      <!-- BURNDOWN -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Burndown</h2>
+          <span class="spacer"></span>
+          <button class="btn ghost sm" (click)="showBurnTable.set(!showBurnTable())">
+            {{ showBurnTable() ? 'Show chart' : 'Show table' }}
+          </button>
+        </div>
+        @if (!d.burndown) {
+          <p class="muted">Set the project window (Team &amp; settings) or sprint dates to see a burndown.</p>
+        } @else if (showBurnTable()) {
+          <div class="table-wrap burn-table">
+            <table>
+              <thead><tr><th>Date</th><th class="right">Ideal SP</th><th class="right">Remaining SP</th></tr></thead>
+              <tbody>
+                @for (p of d.burndown; track p.date) {
+                  <tr><td>{{ fmtDate(p.date) }}</td><td class="right num">{{ p.ideal }}</td><td class="right num">{{ p.remaining ?? '—' }}</td></tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <app-burndown-chart [points]="d.burndown" [today]="d.today" />
+        }
+      </section>
+
+      <!-- MILESTONE TRACKER -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Milestone tracker</h2>
+          <span class="spacer"></span>
+          <a class="btn ghost sm" routerLink="../milestones">Manage</a>
+        </div>
+        <div class="next">
+          <span class="faint">Next open milestone</span>
+          @if (d.milestones.next_open; as m) {
+            <strong>{{ m.name }}</strong>
+            <span class="faint">
+              Due {{ fmtDate(m.due_date) }}@if (m.sprint_name) { · {{ m.sprint_name }} }
+              @if (m.overdue) { · <span class="chip blocked">Overdue</span> }
+            </span>
+          } @else {
+            <strong>{{ d.milestones.items.length ? 'All milestones complete' : 'No milestones yet' }}</strong>
+          }
+        </div>
+        <ul class="ms-list">
+          @for (m of d.milestones.items; track m.id) {
+            <li [class.done]="m.is_done">
+              <span class="ms-check" [attr.aria-label]="m.is_done ? 'Done' : 'Open'">{{ m.is_done ? '✓' : '' }}</span>
+              <div class="ms-body">
+                <div class="row"><span class="ms-name">{{ m.name }}</span><span class="spacer"></span><span class="faint nowrap">{{ fmtDate(m.due_date, false) }}</span></div>
+                @if (m.sp_total) {
+                  <div class="row"><div class="bar" style="flex: 1"><i [style.width.%]="m.progress"></i></div><span class="faint num">{{ m.sp_done }}/{{ m.sp_total }} SP</span></div>
+                }
+              </div>
+            </li>
+          } @empty {
+            <li class="muted">Add milestones to track key deliverables.</li>
+          }
+        </ul>
+      </section>
+    </div>
+
+    <!-- DEVELOPER WORKLOAD -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Developer workload</h2>
+        <span class="faint">story points by sprint</span>
+      </div>
+      <div class="table-wrap">
+        <table class="workload">
+          <thead>
+            <tr>
+              <th>Developer</th>
+              @for (s of d.workload.sprints; track s.id) { <th class="right">{{ s.name }}</th> }
+              @if (d.workload.has_unscheduled) { <th class="right">No sprint</th> }
+              <th class="right">Total SP</th>
+              <th class="right">Done</th>
+              <th class="right">% of total</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (r of d.workload.rows; track r.user.id) {
+              <tr>
+                <td class="nowrap">
+                  <a routerLink="../tasks" [queryParams]="{ assignee: r.user.id }">{{ r.user.name }}</a>
+                </td>
+                @for (s of d.workload.sprints; track s.id) {
+                  <td class="right num cell" [attr.data-level]="cellLevel(sp(r, s.id))"
+                      [class.current]="s.id === d.current_sprint_id">{{ sp(r, s.id) }}</td>
+                }
+                @if (d.workload.has_unscheduled) { <td class="right num">{{ r.unscheduled }}</td> }
+                <td class="right num"><b>{{ r.total }}</b></td>
+                <td class="right num">{{ r.done }}</td>
+                <td class="right num">{{ r.percent_of_total }}%</td>
+              </tr>
+            } @empty {
+              <tr><td class="empty" [attr.colspan]="d.workload.sprints.length + 4">No developers yet — add team members and assign tasks.</td></tr>
+            }
+          </tbody>
+          @if (d.workload.rows.length) {
+            <tfoot>
+              <tr>
+                <td>Total</td>
+                @for (s of d.workload.sprints; track s.id) { <td class="right num">{{ colTotal(s.id) }}</td> }
+                @if (d.workload.has_unscheduled) { <td class="right num">{{ d.workload.totals.unscheduled }}</td> }
+                <td class="right num">{{ d.workload.totals.total }}</td>
+                <td class="right num">{{ d.live_progress.sp_done }}</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          }
+        </table>
+      </div>
+      @if (d.workload.unassigned_sp) {
+        <p class="faint" style="margin: 8px 0 0">{{ d.workload.unassigned_sp }} SP are not assigned to anyone.</p>
+      }
+    </section>
+
+    <div class="grid cols-2">
+      <!-- SPRINT PROGRESS -->
+      <section class="card">
+        <div class="card-head"><h2>Sprint progress</h2><span class="spacer"></span><a class="btn ghost sm" routerLink="../sprints">Manage</a></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Sprint</th><th>Dates</th><th class="right">Tasks</th><th style="width: 34%">SP done</th></tr></thead>
+            <tbody>
+              @for (s of d.sprints; track s.id) {
+                <tr [class.current-row]="s.is_current">
+                  <td class="nowrap"><a routerLink="../tasks" [queryParams]="{ sprint: s.id }">{{ s.name }}</a>
+                    @if (s.is_current) { <span class="chip in_progress">Current</span> }</td>
+                  <td class="faint nowrap">{{ fmtDate(s.start_date, false) }} – {{ fmtDate(s.end_date, false) }}</td>
+                  <td class="right num">{{ s.task_count }}</td>
+                  <td><div class="row"><div class="bar" style="flex: 1"><i [style.width.%]="s.progress"></i></div><span class="faint num nowrap">{{ s.sp_done }}/{{ s.sp_total }}</span></div></td>
+                </tr>
+              } @empty {
+                <tr><td colspan="4" class="empty">No sprints yet.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ACTIVITY -->
+      <section class="card">
+        <div class="card-head"><h2>Recent activity</h2><span class="spacer"></span><a class="btn ghost sm" routerLink="../activity">View all</a></div>
+        <app-activity-list [items]="activity()" />
+      </section>
+    </div>
+  </div>
+} @else {
+  <div class="stack" aria-busy="true" aria-label="Loading dashboard">
+    <div class="skeleton" style="height: 18px; width: 40%"></div>
+    <div class="card"><div class="tiles">@for (i of [1, 2, 3, 4, 5]; track i) { <div class="skeleton" style="height: 64px"></div> }</div></div>
+    <div class="card"><div class="skeleton" style="height: 120px"></div></div>
+    <div class="grid cols-2"><div class="card"><div class="skeleton" style="height: 240px"></div></div><div class="card"><div class="skeleton" style="height: 240px"></div></div></div>
+  </div>
+}

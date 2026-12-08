@@ -85,7 +85,8 @@ def _parse_percent(value):
     return max(0, min(100, int(round(num))))
 
 
-def import_tasks(project, text, user):
+def import_tasks(project, text, user, can_assign=True):
+    """`can_assign` False (anyone but an owner): the Owner column is read but not applied."""
     rows = list(csv.reader(io.StringIO(text)))
     header_idx, mapping = None, {}
     for i, row in enumerate(rows[:30]):
@@ -113,7 +114,7 @@ def import_tasks(project, text, user):
         idx = mapping.get(field)
         return row[idx].strip() if idx is not None and idx < len(row) else ""
 
-    created = updated = skipped = 0
+    created = updated = skipped = not_assigned = 0
     warnings = []
     with transaction.atomic():
         for line_no, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
@@ -140,11 +141,14 @@ def import_tasks(project, text, user):
                     milestone = Milestone.objects.create(project=project, name=ms_name, order=len(milestones))
                     milestones[ms_name.lower()] = milestone
 
+            code = cell(row, "code")[:30]
+            task = existing.get(code.lower()) if code else None
+
             assignee = None
             who = cell(row, "assignee")
             if who:
                 assignee = lookup.get(who.lower())
-                if assignee is None:
+                if assignee is None and can_assign:
                     warnings.append(f"Row {line_no}: '{who}' is not a project member — left unassigned.")
 
             status_raw = _norm(cell(row, "status"))
@@ -166,9 +170,11 @@ def import_tasks(project, text, user):
             }
             if values["percent_done"] == 100 and status == Task.Status.NOT_STARTED:
                 values["status"] = Task.Status.DONE
+            if not can_assign:
+                del values["assignee"]  # keep each task's current owner
+                if who and assignee != (task.assignee if task else None):
+                    not_assigned += 1
 
-            code = cell(row, "code")[:30]
-            task = existing.get(code.lower()) if code else None
             if task:
                 for k, v in values.items():
                     if k == "description" and not v:
@@ -182,5 +188,8 @@ def import_tasks(project, text, user):
                     existing[code.lower()] = task
                 created += 1
 
+    if not_assigned:
+        warnings.insert(0, f"Only the project owner can assign tasks, so the Owner column was not applied "
+                           f"({not_assigned} task{'s' if not_assigned != 1 else ''}).")
     return {"created": created, "updated": updated, "skipped": skipped, "warnings": warnings[:50],
             "columns": sorted(mapping.keys())}

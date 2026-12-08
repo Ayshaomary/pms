@@ -3,7 +3,10 @@
 viewer     read everything, comment on tasks
 developer  + create/edit tasks, risks, issues
 manager    + sprints, milestones, members, project settings, deletes
-owner      + delete project, promote/demote owners
+owner      + assign tasks, delete project, promote/demote owners
+
+Assigning tasks (setting or changing a task's owner) is reserved for owners: whoever started the
+project, plus anyone they make an owner. Others can still create and update tasks, unassigned.
 """
 
 from django.shortcuts import get_object_or_404
@@ -28,3 +31,10 @@ def get_project_for_user(project_id, user):
 def require_rank(membership, rank, message="You don't have permission to do this in this project."):
     if membership is None or membership.rank < rank:
         raise PermissionDenied(message)
+
+
+ASSIGN_DENIED = "Only the project owner can assign tasks."
+
+
+def can_assign_tasks(membership):
+    return membership is not None and membership.rank >= OWNER

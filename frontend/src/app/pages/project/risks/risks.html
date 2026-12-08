@@ -1,0 +1,129 @@
+<div class="layout">
+  <!-- Matrix -->
+  <section class="card matrix-card">
+    <div class="card-head">
+      <h2>Risk matrix</h2>
+      <span class="spacer"></span>
+      @if (cell()) { <button class="btn ghost sm" (click)="cell.set(null)"><app-icon name="x" [size]="14" /> Clear</button> }
+    </div>
+    <div class="matrix" role="grid" aria-label="Active risks by probability and impact">
+      <div class="axis-y">Probability</div>
+      @for (p of matrixRows; track p) {
+        <div class="row-label">{{ levelLabel(p) }}</div>
+        @for (i of matrixCols; track i) {
+          <button class="m-cell" [attr.data-zone]="zone(p * i)" [class.selected]="cell()?.p === p && cell()?.i === i"
+                  [class.empty]="!count(p, i)" (click)="toggleCell(p, i)"
+                  [attr.aria-label]="count(p, i) + ' risks with ' + levelLabel(p) + ' probability and ' + levelLabel(i) + ' impact'">
+            <b class="num">{{ count(p, i) || '' }}</b>
+          </button>
+        }
+      }
+      <div></div><div></div>
+      @for (i of matrixCols; track i) { <div class="col-label">{{ levelLabel(i) }}</div> }
+      <div></div>
+      <div class="axis-x">Impact</div>
+    </div>
+    <div class="zones">
+      <span><i data-zone="high"></i>High (6–9)</span>
+      <span><i data-zone="medium"></i>Medium (3–4)</span>
+      <span><i data-zone="low"></i>Low (1–2)</span>
+    </div>
+    <p class="faint" style="margin: 10px 0 0">
+      @if (highCount()) { <b class="high-text">{{ highCount() }} high-score risk{{ highCount() === 1 ? '' : 's' }}</b> need mitigation plans. }
+      Score = probability × impact. Click a cell to filter.
+    </p>
+  </section>
+
+  <!-- Register -->
+  <section class="card register">
+    <div class="card-head">
+      <h2>Risk register</h2>
+      <span class="spacer"></span>
+      @if (ctx.canEdit()) { <button class="btn primary sm" (click)="edit(null)"><app-icon name="plus" [size]="15" /> New risk</button> }
+    </div>
+    <div class="pills" style="margin-bottom: 12px">
+      @for (p of pills(); track p.key) {
+        <button class="pill" [class.active]="status() === p.key" (click)="status.set(p.key)">{{ p.label }} <span class="count">{{ p.count }}</span></button>
+      }
+    </div>
+    @if (cell(); as c) {
+      <div class="alert info filter-note">
+        Showing {{ levelLabel(c.p) }} probability × {{ levelLabel(c.i) }} impact
+        <button class="btn ghost sm" (click)="cell.set(null)">Show all</button>
+      </div>
+    }
+
+    @if (loading()) {
+      <div class="stack">@for (i of [1, 2, 3, 4]; track i) { <div class="skeleton" style="height: 52px"></div> }</div>
+    } @else if (!risks().length) {
+      <div class="empty-state">
+        <span class="icon-circle"><app-icon name="alert" [size]="22" /></span>
+        <h3>{{ all().length ? 'No risks match' : 'No risks recorded' }}</h3>
+        <p>{{ all().length ? 'Try another filter.' : 'Capture what could go wrong early, with an owner and a mitigation plan.' }}</p>
+        @if (!all().length && ctx.canEdit()) { <button class="btn primary sm" (click)="edit(null)"><app-icon name="plus" [size]="15" /> New risk</button> }
+      </div>
+    } @else {
+      <ul class="risk-list">
+        @for (r of risks(); track r.id) {
+          <li>
+            <button class="risk" (click)="edit(r)" [class.closed]="r.status === 'closed'">
+              <span class="score num" [attr.data-zone]="zone(r.score)" [title]="'Score ' + r.score">{{ r.score }}</span>
+              <span class="body">
+                <span class="title">{{ r.title }}</span>
+                <span class="faint meta">
+                  P: {{ levelLabel(r.probability) }} · I: {{ levelLabel(r.impact) }}
+                  @if (r.mitigation) { · <app-icon name="check" [size]="12" /> Mitigation planned }
+                  @else if (r.score >= 6 && r.status !== 'closed') { · <span class="high-text">No mitigation yet</span> }
+                </span>
+              </span>
+              <span [class]="'chip ' + r.status">{{ label(r.status) }}</span>
+              <span class="avatar" [title]="r.owner_detail?.name ?? 'No owner'">{{ r.owner_detail ? initials(r.owner_detail.name) : '–' }}</span>
+            </button>
+          </li>
+        }
+      </ul>
+    }
+  </section>
+</div>
+
+@if (editing(); as e) {
+  <app-modal [title]="e.id ? (ctx.canEdit() ? 'Edit risk' : 'Risk') : 'New risk'" (closed)="editing.set(null)">
+    @if (formError()) { <div class="alert error">{{ formError() }}</div> }
+    <form (ngSubmit)="save()">
+      <fieldset [disabled]="!ctx.canEdit()">
+        <div class="form-grid">
+          <label class="field full"><span>Title *</span><input name="title" required [(ngModel)]="e.title" /></label>
+          <label class="field"><span>Probability</span>
+            <select name="p" [(ngModel)]="e.probability">@for (l of levels; track l.value) { <option [ngValue]="l.value">{{ l.label }}</option> }</select>
+          </label>
+          <label class="field"><span>Impact</span>
+            <select name="i" [(ngModel)]="e.impact">@for (l of levels; track l.value) { <option [ngValue]="l.value">{{ l.label }}</option> }</select>
+          </label>
+          <label class="field"><span>Status</span>
+            <select name="s" [(ngModel)]="e.status">@for (s of statuses; track s.value) { <option [value]="s.value">{{ s.label }}</option> }</select>
+          </label>
+          <label class="field"><span>Owner</span>
+            <select name="o" [(ngModel)]="e.owner">
+              <option [ngValue]="null">— None —</option>
+              @for (m of ctx.members(); track m.id) { <option [ngValue]="m.user.id">{{ m.user.name }}</option> }
+            </select>
+          </label>
+          <div class="field full score-preview">
+            <span>Score</span>
+            <div class="row">
+              <span class="score num" [attr.data-zone]="zone(previewScore(e))">{{ previewScore(e) }}</span>
+              <span class="faint">{{ zoneHint(previewScore(e)) }}</span>
+            </div>
+          </div>
+          <label class="field full"><span>Description</span><textarea name="d" [(ngModel)]="e.description"></textarea></label>
+          <label class="field full"><span>Mitigation plan</span><textarea name="m" [(ngModel)]="e.mitigation" placeholder="What will we do to reduce the probability or impact?"></textarea></label>
+        </div>
+      </fieldset>
+      <div class="form-actions">
+        @if (e.id && ctx.canManage()) { <button type="button" class="btn danger" (click)="remove(e.id)">Delete</button><span class="spacer"></span> }
+        <button type="button" class="btn" (click)="editing.set(null)">{{ ctx.canEdit() ? 'Cancel' : 'Close' }}</button>
+        @if (ctx.canEdit()) { <button class="btn primary" [disabled]="!e.title">Save</button> }
+      </div>
+    </form>
+  </app-modal>
+}
