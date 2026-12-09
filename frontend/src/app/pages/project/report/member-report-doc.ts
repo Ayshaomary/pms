@@ -5,6 +5,7 @@ import { MemberReport } from '../../../core/models';
 import { Logo } from '../../../shared/logo';
 import { PluralPipe } from '../../../shared/plural.pipe';
 import { fmtDate, timeAgo } from '../../../shared/util';
+import { IssueDetails } from './issue-details';
 
 export interface MemberReportOptions {
   attention: boolean;
@@ -12,6 +13,7 @@ export interface MemberReportOptions {
   tasks: boolean;
   risks: boolean;
   issues: boolean;
+  resolvedIssues: boolean;
   activity: boolean;
   signoff: boolean;
 }
@@ -19,7 +21,7 @@ export interface MemberReportOptions {
 /** One member's printable individual report. Shares report.css with the general report. */
 @Component({
   selector: 'app-member-report-doc',
-  imports: [PluralPipe, Logo],
+  imports: [PluralPipe, Logo, IssueDetails],
   templateUrl: './member-report-doc.html',
   styleUrl: './report.css',
 })

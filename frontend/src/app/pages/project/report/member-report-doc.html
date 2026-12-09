@@ -170,22 +170,9 @@
 
   @if (include().issues) {
     <section>
-      <h2>Open issues owned ({{ r.open_issues.length }})</h2>
-      @if (!r.open_issues.length) {
-        <p class="muted">{{ name() }} owns no open issues.</p>
-      } @else {
-        <div class="table-wrap"><table>
-          <thead><tr><th>Issue</th><th>Severity</th><th>Status</th><th>Related task</th><th>Logged</th></tr></thead>
-          <tbody>
-            @for (i of r.open_issues; track i.id) {
-              <tr>
-                <td>{{ i.title }}</td><td>{{ label(i.severity) }}</td><td>{{ label(i.status) }}</td>
-                <td>{{ i.task_label ?? '—' }}</td><td class="nowrap">{{ fmtDate(i.created_at.slice(0, 10), false) }}</td>
-              </tr>
-            }
-          </tbody>
-        </table></div>
-      }
+      <h2>Issues owned ({{ r.open_issues.length }} open@if (include().resolvedIssues) {, {{ r.resolved_issues.length }} resolved / closed})</h2>
+      <app-issue-details [open]="r.open_issues" [resolved]="r.resolved_issues" [today]="s.today" [showOwner]="false"
+                         [showResolved]="include().resolvedIssues" [emptyText]="name() + ' owns no open issues.'" />
     </section>
   }
 

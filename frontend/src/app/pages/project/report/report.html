@@ -251,19 +251,9 @@
 
       @if (include.issues) {
         <section>
-          <h2>Open issues ({{ r.open_issues.length }})</h2>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Issue</th><th>Severity</th><th>Status</th><th>Owner</th><th>Related task</th><th>Logged</th></tr></thead>
-            <tbody>
-              @for (i of r.open_issues; track i.id) {
-                <tr>
-                  <td>{{ i.title }}</td><td>{{ label(i.severity) }}</td><td>{{ label(i.status) }}</td>
-                  <td class="nowrap">{{ i.owner_detail?.name ?? '—' }}</td><td>{{ i.task_label ?? '—' }}</td>
-                  <td class="nowrap">{{ fmtDate(i.created_at.slice(0, 10), false) }}</td>
-                </tr>
-              } @empty { <tr><td colspan="6" class="muted">No open issues.</td></tr> }
-            </tbody>
-          </table></div>
+          <h2>Issues ({{ r.open_issues.length }} open@if (include.resolvedIssues) {, {{ r.resolved_issues.length }} resolved / closed})</h2>
+          <app-issue-details [open]="r.open_issues" [resolved]="r.resolved_issues" [today]="r.dashboard.today"
+                             [showResolved]="include.resolvedIssues" />
         </section>
       }
 

@@ -777,3 +777,25 @@ class MemberReportTests(ProjectTestBase):
         self.api(self.owner).get(self.member_url(self.dev))
         self.assertTrue(Activity.objects.filter(project_id=self.pid, verb="generated",
                                                 entity_label="Individual report: dev").exists())
+
+    def test_reports_split_issues_into_open_and_resolved_with_details(self):
+        c = self.api(self.owner)
+        for title, sev, st, owner in [("Login fails", "critical", "open", self.dev.id),
+                                      ("Slow page", "low", "in_progress", None),
+                                      ("Typo", "medium", "resolved", self.dev.id),
+                                      ("Old bug", "high", "closed", None)]:
+            r = c.post(self.url("issues/"), {"title": title, "description": f"{title} details", "severity": sev,
+                                             "status": st, "owner": owner}, format="json")
+            self.assertEqual(r.status_code, 201, r.content)
+
+        general = c.get(self.url("report/")).json()
+        self.assertEqual(sorted(i["title"] for i in general["open_issues"]), ["Login fails", "Slow page"])
+        self.assertEqual(sorted(i["title"] for i in general["resolved_issues"]), ["Old bug", "Typo"])
+        issue = next(i for i in general["open_issues"] if i["title"] == "Login fails")
+        self.assertEqual(issue["description"], "Login fails details")
+        self.assertEqual(issue["reported_by_detail"]["username"], "owner")
+        self.assertTrue(all(i["resolved_at"] for i in general["resolved_issues"]))
+
+        mine = self.api(self.dev).get(self.member_url(self.dev)).json()
+        self.assertEqual([i["title"] for i in mine["open_issues"]], ["Login fails"])
+        self.assertEqual([i["title"] for i in mine["resolved_issues"]], ["Typo"])

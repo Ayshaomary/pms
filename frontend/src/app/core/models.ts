@@ -265,6 +265,8 @@ export interface ProjectReport {
   tasks: Task[];
   open_risks: Risk[];
   open_issues: Issue[];
+  /** Resolved and closed issues, most recently resolved first. */
+  resolved_issues: Issue[];
   members: Member[];
 }
 
@@ -306,6 +308,7 @@ export interface MemberReport {
   tasks: Task[];
   open_risks: Risk[];
   open_issues: Issue[];
+  resolved_issues: Issue[];
   comments: number;
   recent_activity: ActivityItem[];
 }

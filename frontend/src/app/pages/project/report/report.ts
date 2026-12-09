@@ -11,6 +11,7 @@ import { BurndownChart } from '../../../shared/burndown-chart';
 import { Logo } from '../../../shared/logo';
 import { PluralPipe } from '../../../shared/plural.pipe';
 import { fmtDate, localIsoDate } from '../../../shared/util';
+import { IssueDetails } from './issue-details';
 import { MemberReportDoc, MemberReportOptions } from './member-report-doc';
 
 type ReportKind = 'general' | 'individual';
@@ -30,7 +31,7 @@ interface SprintGroup {
  */
 @Component({
   selector: 'app-report',
-  imports: [FormsModule, BurndownChart, PluralPipe, MemberReportDoc, Logo],
+  imports: [FormsModule, BurndownChart, PluralPipe, MemberReportDoc, Logo, IssueDetails],
   templateUrl: './report.html',
   styleUrl: './report.css',
 })
@@ -47,7 +48,8 @@ export class ReportPage {
   memberChoice = signal<number | 'all' | null>(null);
   memberReports = signal<MemberReport[]>([]);
   memberInclude: MemberReportOptions = {
-    attention: true, sprints: true, tasks: true, risks: true, issues: true, activity: true, signoff: true,
+    attention: true, sprints: true, tasks: true, risks: true, issues: true, resolvedIssues: true, activity: true,
+    signoff: true,
   };
   memberSectionOptions: { key: keyof MemberReportOptions; label: string }[] = [
     { key: 'attention', label: 'Needs attention' },
@@ -55,6 +57,7 @@ export class ReportPage {
     { key: 'tasks', label: 'Task list' },
     { key: 'risks', label: 'Risks owned' },
     { key: 'issues', label: 'Issues owned' },
+    { key: 'resolvedIssues', label: 'Resolved issues' },
     { key: 'activity', label: 'Recent activity' },
     { key: 'signoff', label: 'Sign-off lines' },
   ];
@@ -74,6 +77,7 @@ export class ReportPage {
     workload: true,
     risks: true,
     issues: true,
+    resolvedIssues: true,
     tasks: false,
     team: true,
     signoff: true,
@@ -85,7 +89,8 @@ export class ReportPage {
     { key: 'sprints', label: 'Sprint progress' },
     { key: 'workload', label: 'Developer workload' },
     { key: 'risks', label: 'Open risks' },
-    { key: 'issues', label: 'Open issues' },
+    { key: 'issues', label: 'Issues (details)' },
+    { key: 'resolvedIssues', label: 'Resolved issues' },
     { key: 'tasks', label: 'Full task list' },
     { key: 'team', label: 'Team' },
     { key: 'signoff', label: 'Sign-off lines' },

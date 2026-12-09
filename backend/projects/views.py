@@ -191,6 +191,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
             Issue.objects.filter(project=project, status__in=Issue.OPEN_STATUSES)
             .select_related("owner", "reported_by", "task")
         )
+        resolved_issues = (
+            Issue.objects.filter(project=project).exclude(status__in=Issue.OPEN_STATUSES)
+            .select_related("owner", "reported_by", "task").order_by("-resolved_at", "-id")
+        )
         members = Membership.objects.filter(project=project).select_related("user")
         activity.log(project, request.user, "generated", entity_type="report", label="Project status report")
         return Response({
@@ -200,6 +204,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             "tasks": TaskSerializer(tasks, many=True, context=ctx).data,
             "open_risks": RiskSerializer(risks, many=True, context=ctx).data,
             "open_issues": IssueSerializer(issues, many=True, context=ctx).data,
+            "resolved_issues": IssueSerializer(resolved_issues, many=True, context=ctx).data,
             "members": MembershipSerializer(members, many=True, context=ctx).data,
         })
 
@@ -226,6 +231,8 @@ class ProjectViewSet(viewsets.ModelViewSet):
                        .select_related("owner"), key=lambda r: (-r.score, r.id))
         issues = (Issue.objects.filter(project=project, owner=user, status__in=Issue.OPEN_STATUSES)
                   .select_related("owner", "reported_by", "task"))
+        resolved_issues = (Issue.objects.filter(project=project, owner=user).exclude(status__in=Issue.OPEN_STATUSES)
+                           .select_related("owner", "reported_by", "task").order_by("-resolved_at", "-id"))
         recent = Activity.objects.filter(project=project, actor=user).select_related("actor")[:15]
         label = user.get_full_name() or user.username
         activity.log(project, request.user, "generated", entity_type="report", label=f"Individual report: {label}")
@@ -240,6 +247,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             "tasks": TaskSerializer(tasks, many=True, context=ctx).data,
             "open_risks": RiskSerializer(risks, many=True, context=ctx).data,
             "open_issues": IssueSerializer(issues, many=True, context=ctx).data,
+            "resolved_issues": IssueSerializer(resolved_issues, many=True, context=ctx).data,
             "comments": Comment.objects.filter(task__project=project, author=user).count(),
             "recent_activity": ActivitySerializer(recent, many=True).data,
         })
